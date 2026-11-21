@@ -1,0 +1,14 @@
+# 编译产物
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# 程序运行时写入的配置
+MacIslandApp/settings.ini
+MacIslandApp/dock.ini
+
+# 测试与截图产物
+MacIslandApp/test-run/
+MacIslandApp/visual-test/
