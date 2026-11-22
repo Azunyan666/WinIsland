@@ -1951,7 +1951,9 @@ void ShowDockPopupWindow() {
             reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::DockPopup)));
     }
     if (!g_dockPopup) return;
-    SetWindowPos(g_dockPopup, HWND_TOP, x, y, width, height,
+    // 弹层是临时浮层：Dock 本身留在桌面层，但弹层必须盖在普通应用窗口之上，
+    // 否则打开文件夹时会被前台窗口挡住。
+    SetWindowPos(g_dockPopup, HWND_TOPMOST, x, y, width, height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
     RenderDockPopup(g_dockPopup);
@@ -2301,7 +2303,9 @@ void RenderDockPopup(HWND window) {
         PointF(static_cast<REAL>(g_dockPopupArrowX + 16), static_cast<REAL>(bodyHeight - 8))
     };
     panel.AddPolygon(arrowPoints, 3);
-    SolidBrush glass(Color(225, 231, 220, 224));
+    // 弹层是置顶浮层，会盖在应用窗口上：225 的太透，底下的文字会透上来，
+    // 这里用 246 的近实心玻璃保证可读性，仍留一点通透感。
+    SolidBrush glass(Color(246, 233, 226, 231));
     Pen border(Color(178, 255, 255, 255), 1.0f);
     graphics.FillPath(&glass, &panel);
     graphics.DrawPath(&border, &panel);
@@ -2343,14 +2347,9 @@ void RenderDockPopup(HWND window) {
             }
             const REAL iconX = cellX + 18.0f;
             const REAL iconY = cellY + 2.0f;
-            GraphicsPath iconPlate;
-            AddRoundRect(iconPlate, iconX, iconY, 54.0f, 54.0f, 16.0f);
-            SolidBrush plateFill(Color(70, 255, 255, 255));
-            Pen plateEdge(Color(94, 255, 255, 255), 1.0f);
-            graphics.FillPath(&plateFill, &iconPlate);
-            graphics.DrawPath(&plateEdge, &iconPlate);
+            // 文件夹弹层里的图标直接画在玻璃上，不加白色底板（原生图标自带圆角与透明像素）
             DrawPopupBitmapFit(graphics, g_dockPopupEntries[index].icon,
-                RectF(iconX + 4.0f, iconY + 4.0f, 46.0f, 46.0f));
+                RectF(iconX, iconY, 54.0f, 54.0f));
             DrawText(graphics, g_dockPopupEntries[index].name,
                 cellX + 2.0f, cellY + 57.0f, 86.0f, 22.0f, 10.5f,
                 Color(228, 48, 47, 53), StringAlignmentCenter);
