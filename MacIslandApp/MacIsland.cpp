@@ -197,6 +197,12 @@ bool g_dockDragging = false;
 // 自己记左键是否按住：这套环境里 GetAsyncKeyState(VK_LBUTTON) 恒为 0，
 // 长按判定和拖动轮询只能靠 DOWN/UP 消息推断。
 bool g_dockButtonHeld = false;
+// 应用文件夹弹层里的拖拽：source 是 g_dockPopupEntries 的下标
+bool g_popupDragging = false;
+int g_popupDragSource = -1;
+int g_popupDragTarget = -1;
+POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素）
+bool g_popupDragOutside = false;  // 拖到弹层之外（用于拖回 Dock）
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
@@ -1669,6 +1675,79 @@ void DrawPopupBitmapFit(Graphics& graphics, Bitmap* bitmap, const RectF& bounds)
                                      width, height));
 }
 
+// ---- 应用文件夹弹层内的拖拽：重排 / 拖回 Dock ----
+// 目标位置 = 鼠标所在格子的下标；空位或越界时用入口顺序落位。
+int DockPopupEntryAt(int x, int y) {
+    for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
+        if (PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) {
+            return static_cast<int>(index);
+        }
+    }
+    return -1;
+}
+
+void ResetPopupDragState() {
+    g_popupDragging = false;
+    g_popupDragSource = -1;
+    g_popupDragTarget = -1;
+    g_popupDragOutside = false;
+}
+
+// 把弹层里的拖拽结果写回 g_dockItems 里对应的文件夹
+void CommitPopupReorder(int source, int target) {
+    if (g_dockPopupFolderIndex < 0 ||
+        g_dockPopupFolderIndex >= static_cast<int>(g_dockItems.size())) return;
+    if (g_dockItems[g_dockPopupFolderIndex].type != DockEntryType::Folder) return;
+    std::vector<DockItem>& children = g_dockItems[g_dockPopupFolderIndex].children;
+    if (source < 0 || source >= static_cast<int>(children.size())) return;
+    // 注意：弹层一页可能只显示一部分，这里用绝对下标换算成文件夹内的真实下标
+    const int absoluteSource = g_dockPopupPage * DockPopupPageSize() + source;
+    if (absoluteSource < 0 || absoluteSource >= static_cast<int>(children.size())) return;
+    int absoluteTarget = target < 0
+        ? static_cast<int>(children.size()) - 1
+        : g_dockPopupPage * DockPopupPageSize() + target;
+    absoluteTarget = std::clamp(absoluteTarget, 0, static_cast<int>(children.size()) - 1);
+    if (absoluteSource == absoluteTarget) return;
+    DockItem moved = std::move(children[absoluteSource]);
+    children.erase(children.begin() + absoluteSource);
+    children.insert(children.begin() + absoluteTarget, std::move(moved));
+    SaveDockItems();
+    ReloadDockIcons();
+    // SetDockPopupFolderContents 会把页码重置到第 1 页，这里保留用户当前页
+    const int keepPage = g_dockPopupPage;
+    SetDockPopupFolderContents(children, g_dockPopupTitle);
+    g_dockPopupPage = keepPage;
+    LoadDockPopupPageIcons();
+    Render(g_dock, WindowKind::Dock);
+}
+
+// 拖到弹层外面松手：把应用移出文件夹，插到 Dock 应用区末尾
+void CommitPopupDragOut(int source) {
+    if (g_dockPopupFolderIndex < 0 ||
+        g_dockPopupFolderIndex >= static_cast<int>(g_dockItems.size())) return;
+    if (g_dockItems[g_dockPopupFolderIndex].type != DockEntryType::Folder) return;
+    std::vector<DockItem>& children = g_dockItems[g_dockPopupFolderIndex].children;
+    const int absoluteSource = g_dockPopupPage * DockPopupPageSize() + source;
+    if (absoluteSource < 0 || absoluteSource >= static_cast<int>(children.size())) return;
+
+    DockItem removed = std::move(children[absoluteSource]);
+    children.erase(children.begin() + absoluteSource);
+    const int folderIndex = g_dockPopupFolderIndex;
+    // 文件夹空了就一并移除，否则它会在 Dock 上留一个空壳
+    if (children.empty()) {
+        g_dockItems.erase(g_dockItems.begin() + folderIndex);
+        CloseDockPopup();
+    } else {
+        SetDockPopupFolderContents(children, g_dockPopupTitle);
+    }
+    g_dockItems.push_back(std::move(removed));
+    SaveDockItems();
+    ReloadDockIcons();
+    UpdateWindowPosition(g_dock, WindowKind::Dock);
+    Render(g_dock, WindowKind::Dock);
+    if (g_dockPopup) RenderDockPopup(g_dockPopup);
+}
+
 void HandleDockPopupClick(int x, int y) {
     if (!g_dockPopup || g_dockPopupType == DockPopupType::None) return;
     // 标题正在原地编辑时，点击弹层其它位置视为"确认并结束编辑"，不触发跳转
@@ -1815,14 +1894,30 @@ void RenderDockPopup(HWND window) {
                 SolidBrush hoverFill(Color(66, 255, 255, 255));
                 graphics.FillPath(&hoverFill, &hover);
             }
+            // 拖拽反馈：源格留一个虚位，目标格画一圈高亮边框
+            const bool isDragSource = g_popupDragging &&
+                static_cast<int>(index) == g_popupDragSource;
+            const bool isDragTarget = g_popupDragging && !g_popupDragOutside &&
+                static_cast<int>(index) == g_popupDragTarget &&
+                g_popupDragTarget != g_popupDragSource;
+            if (isDragTarget) {
+                GraphicsPath targetFrame;
+                AddRoundRect(targetFrame, cellX + 4.0f, cellY, 82.0f, 80.0f, 18.0f);
+                SolidBrush targetFill(Color(46, 255, 255, 255));
+                graphics.FillPath(&targetFill, &targetFrame);
+                Pen targetEdge(Color(210, 128, 205, 255), 2.0f);
+                graphics.DrawPath(&targetEdge, &targetFrame);
+            }
             const REAL iconX = cellX + 18.0f;
             const REAL iconY = cellY + 2.0f;
             // 文件夹弹层里的图标直接画在玻璃上，不加白色底板（原生图标自带圆角与透明像素）
-            DrawPopupBitmapFit(graphics, g_dockPopupEntries[index].icon,
-                RectF(iconX, iconY, 54.0f, 54.0f));
-            DrawText(graphics, g_dockPopupEntries[index].name,
-                cellX + 2.0f, cellY + 57.0f, 86.0f, 22.0f, 10.5f,
-                Color(228, 48, 47, 53), StringAlignmentCenter);
+            if (!isDragSource) {
+                DrawPopupBitmapFit(graphics, g_dockPopupEntries[index].icon,
+                    RectF(iconX, iconY, 54.0f, 54.0f));
+                DrawText(graphics, g_dockPopupEntries[index].name,
+                    cellX + 2.0f, cellY + 57.0f, 86.0f, 22.0f, 10.5f,
+                    Color(228, 48, 47, 53), StringAlignmentCenter);
+            }
         }
     } else {
         for (size_t index = first; index < last; ++index) {
@@ -2769,6 +2864,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (window == g_dockPopup) {
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
+            // 拖拽进行中：更新目标格与"是否拖出弹层"
+            if (g_popupDragSource >= 0 && g_dockButtonHeld) {
+                const int movedX = std::abs(x - g_popupDragPoint.x);
+                const int movedY = std::abs(y - g_popupDragPoint.y);
+                if (!g_popupDragging && (movedX > 4 || movedY > 4)) {
+                    g_popupDragging = true;
+                }
+                if (g_popupDragging) {
+                    g_popupDragPoint = POINT{ x, y };
+                    const int target = DockPopupEntryAt(x, y);
+                    g_popupDragTarget = target;
+                    // 鼠标离开弹层客户区（拖到 Dock 或桌面）就标记为"拖出"
+                    RECT client{};
+                    GetClientRect(g_dockPopup, &client);
+                    g_popupDragOutside = !PtInRect(&client, POINT{ ScalePx(x), ScalePx(y) });
+                    RenderDockPopup(g_dockPopup);
+                }
+                TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
+                TrackMouseEvent(&tracking);
+                return 0;
+            }
             int hovered = -1;
             for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
                 if (PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) {
@@ -2834,6 +2950,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_TIMER:
         if (window == g_dock && wParam == kDockPopupPollTimerId && g_dockPopup) {
+            // 拖拽期间不要让弹层自动关闭：拖出到 Dock 是正常操作
+            if (g_popupDragging) return 0;
             POINT cursor{};
             RECT popupRect{};
             RECT dockRect{};
@@ -2953,6 +3071,25 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         Render(g_dock, WindowKind::Dock);
         return 0;
     case WM_LBUTTONDOWN:
+        if (window == g_dockPopup) {
+            // 弹层里按下：记住起点，移动超过阈值才算拖拽（避免和"点击打开"抢事件）
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
+            if (g_dockPopupType == DockPopupType::Folder) {
+                const int index = DockPopupEntryAt(x, y);
+                if (index >= 0) {
+                    g_popupDragSource = index;
+                    g_popupDragTarget = index;
+                    g_popupDragPoint = POINT{ x, y };
+                    g_popupDragging = false;
+                    g_popupDragOutside = false;
+                    g_dockButtonHeld = true;
+                    SetCapture(g_dockPopup);
+                    return 0;
+                }
+            }
+            return 0;
+        }
         if (window == g_dock) {
             CloseDockPopup();
             const int x = UnscalePx(GET_X_LPARAM(lParam));
@@ -2972,8 +3109,26 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         break;
     case WM_LBUTTONUP:
         if (window == g_dockPopup) {
-            HandleDockPopupClick(UnscalePx(GET_X_LPARAM(lParam)),
-                                 UnscalePx(GET_Y_LPARAM(lParam)));
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
+            g_dockButtonHeld = false;
+            if (ReleaseCapture() == FALSE) { /* 未捕获也无妨 */ }
+            if (g_popupDragging && g_popupDragSource >= 0) {
+                const int source = g_popupDragSource;
+                const bool outside = g_popupDragOutside;
+                const int target = g_popupDragTarget;
+                ResetPopupDragState();
+                if (outside) {
+                    CommitPopupDragOut(source);
+                } else if (target >= 0 && target != source) {
+                    CommitPopupReorder(source, target);
+                } else {
+                    if (g_dockPopup) RenderDockPopup(g_dockPopup);
+                }
+                return 0;
+            }
+            ResetPopupDragState();
+            HandleDockPopupClick(x, y);
         } else if (window == g_menuBar) {
             const int item = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
             if (item >= 0) ShowMenuBarPopup(item);
