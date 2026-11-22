@@ -766,19 +766,88 @@ void RefreshTempFiles() {
     g_lastTempUpdate = GetTickCount64();
 }
 
+// 岛内统一卡片：标题 / 大号主值 / 小号补充，可选一条进度条。
+// 三张卡共用同一套层级与配色，靠字号和透明度区分，不再一卡一色。
 void DrawIslandCard(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
                     const std::wstring& title, const std::wstring& value,
-                    Color accent = Color(255, 111, 190, 255)) {
+                    const std::wstring& detail, int progress) {
     GraphicsPath card;
-    AddRoundRect(card, x, y, width, height, 13.0f);
-    SolidBrush background(Color(48, 151, 179, 218));
-    Pen border(Color(54, 218, 237, 255), 1.0f);
+    AddRoundRect(card, x, y, width, height, 14.0f);
+    SolidBrush background(Color(26, 255, 255, 255));
     graphics.FillPath(&background, &card);
-    graphics.DrawPath(&border, &card);
-    DrawText(graphics, title, x + 12, y + 8, width - 24, 20, 11,
-             Color(182, 224, 230, 241), StringAlignmentNear);
-    DrawText(graphics, value, x + 12, y + 30, width - 24, height - 38, 17,
-             accent, StringAlignmentNear, true);
+
+    DrawText(graphics, title, x + 13, y + 9, width - 26, 16, 10.5f,
+             Color(148, 255, 255, 255), StringAlignmentNear);
+    DrawText(graphics, value, x + 13, y + 27, width - 26, 30, 20,
+             Color(246, 250, 252, 255), StringAlignmentNear, true);
+    if (!detail.empty()) {
+        DrawText(graphics, detail, x + 13, y + 59, width - 26, 15, 10.5f,
+                 Color(140, 236, 242, 248), StringAlignmentNear);
+    }
+    if (progress >= 0) {
+        const REAL barY = y + height - 15.0f;
+        GraphicsPath track;
+        AddRoundRect(track, x + 13, barY, width - 26, 4.0f, 2.0f);
+        SolidBrush trackBrush(Color(30, 255, 255, 255));
+        graphics.FillPath(&trackBrush, &track);
+        const int percent = std::clamp(progress, 0, 100);
+        if (percent > 0) {
+            const REAL fillWidth = std::max(4.0f, (width - 26) * percent / 100.0f);
+            GraphicsPath bar;
+            AddRoundRect(bar, x + 13, barY, fillWidth, 4.0f, 2.0f);
+            SolidBrush fillBrush(Color(220, 137, 170, 255));
+            graphics.FillPath(&fillBrush, &bar);
+        }
+    }
+}
+
+// 胶囊按钮：岛内"复制当前内容""打开临时文件夹"这类动作统一成这个形状
+void DrawPillButton(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
+                    const std::wstring& label) {
+    GraphicsPath pill;
+    AddRoundRect(pill, x, y, width, height, height / 2.0f);
+    SolidBrush fill(Color(34, 255, 255, 255));
+    graphics.FillPath(&fill, &pill);
+    DrawText(graphics, label, x, y, width, height, 10.5f,
+             Color(238, 246, 250, 255), StringAlignmentCenter);
+}
+
+// 用路径画播放控件，替掉 "|◀ ▶ ▶|" 这种字形拼出来的假图标。kind: 0 上一首 / 1 播放暂停 / 2 下一首
+void DrawMediaControl(Graphics& graphics, REAL centerX, REAL centerY, int kind, bool playing) {
+    SolidBrush ink(Color(246, 252, 254, 255));
+    if (kind == 1) {
+        if (playing) {
+            GraphicsPath left;
+            AddRoundRect(left, centerX - 6.0f, centerY - 8.0f, 4.0f, 16.0f, 1.5f);
+            graphics.FillPath(&ink, &left);
+            GraphicsPath right;
+            AddRoundRect(right, centerX + 2.0f, centerY - 8.0f, 4.0f, 16.0f, 1.5f);
+            graphics.FillPath(&ink, &right);
+        } else {
+            PointF points[3]{
+                PointF(centerX + 5.5f, centerY),
+                PointF(centerX - 5.5f, centerY - 8.0f),
+                PointF(centerX - 5.5f, centerY + 8.0f)};
+            GraphicsPath triangle;
+            triangle.AddPolygon(points, 3);
+            graphics.FillPath(&ink, &triangle);
+        }
+        return;
+    }
+    const REAL direction = kind == 0 ? -1.0f : 1.0f;
+    const REAL tipX = centerX + direction * 5.5f;
+    const REAL baseX = centerX - direction * 6.0f;
+    PointF points[3]{
+        PointF(tipX, centerY),
+        PointF(baseX, centerY - 7.5f),
+        PointF(baseX, centerY + 7.5f)};
+    GraphicsPath triangle;
+    triangle.AddPolygon(points, 3);
+    graphics.FillPath(&ink, &triangle);
+    GraphicsPath stop;
+    AddRoundRect(stop, direction > 0 ? centerX + 5.5f : centerX - 8.0f,
+                 centerY - 7.0f, 2.5f, 14.0f, 1.0f);
+    graphics.FillPath(&ink, &stop);
 }
 
 std::string WideToUtf8(const std::wstring& text) {
@@ -1347,14 +1416,13 @@ std::wstring FormatNetworkRate(ULONGLONG bytesPerSecond) {
     return value;
 }
 
-std::wstring MemoryUsageText() {
+std::wstring MemoryDetailText() {
     const double usedGiB = static_cast<double>(g_memory.ullTotalPhys - g_memory.ullAvailPhys) /
                            (1024.0 * 1024.0 * 1024.0);
     const double totalGiB = static_cast<double>(g_memory.ullTotalPhys) /
                             (1024.0 * 1024.0 * 1024.0);
     wchar_t text[64]{};
-    swprintf_s(text, L"%u%%  %.1f / %.1f GB",
-               static_cast<unsigned>(g_memory.dwMemoryLoad), usedGiB, totalGiB);
+    swprintf_s(text, L"%.1f / %.1f GB", usedGiB, totalGiB);
     return text;
 }
 
@@ -1379,20 +1447,6 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
     format.SetTrimming(StringTrimmingEllipsisCharacter);
     RectF bounds(x, y, width, height);
     graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, bounds, &format, &brush);
-}
-
-void DrawProgress(Graphics& graphics, REAL x, REAL y, REAL width, int percent, Color fill) {
-    GraphicsPath track;
-    AddRoundRect(track, x, y, width, 7.0f, 3.5f);
-    SolidBrush trackBrush(Color(52, 255, 255, 255));
-    graphics.FillPath(&trackBrush, &track);
-    if (percent > 0) {
-        const REAL fillWidth = std::max(7.0f, width * std::clamp(percent, 0, 100) / 100.0f);
-        GraphicsPath bar;
-        AddRoundRect(bar, x, y, std::min(width, fillWidth), 7.0f, 3.5f);
-        SolidBrush fillBrush(fill);
-        graphics.FillPath(&fillBrush, &bar);
-    }
 }
 
 REAL DockItemCenter(int index);
@@ -2448,92 +2502,124 @@ void Render(HWND window, WindowKind kind) {
         if (g_islandAnimating) {
             graphics.SetClip(&capsule, CombineModeIntersect);
         }
-        DrawText(graphics, L"WinIsland", 22, 5, 150, 29, 18,
-                 Color(255, 250, 250, 252), StringAlignmentNear, true);
-        DrawText(graphics, CurrentDate() + L"  " + CurrentTime(), 250, 5, 184, 29, 12,
-                 Color(188, 211, 219, 232), StringAlignmentFar);
+        DrawText(graphics, L"WinIsland", 16, 3, 170, 30, 15,
+                 Color(252, 250, 250, 252), StringAlignmentNear, true);
+        DrawText(graphics, CurrentDate() + L"  " + CurrentTime(), 240, 3, 208, 30, 11.5f,
+                 Color(158, 226, 232, 242), StringAlignmentFar);
 
+        // 分段控件：三等分铺满内容宽度，消除右侧空白；选中段只提亮，不再用蓝色药丸
         static constexpr wchar_t* tabs[] = { L"总览", L"剪贴板", L"临时文件" };
+        constexpr REAL tabTrackX = 12.0f;
+        constexpr REAL tabTrackY = 38.0f;
+        constexpr REAL tabTrackW = 436.0f;
+        constexpr REAL tabTrackH = 27.0f;
+        constexpr REAL tabSegmentW = tabTrackW / 3.0f;
+        GraphicsPath tabTrack;
+        AddRoundRect(tabTrack, tabTrackX, tabTrackY, tabTrackW, tabTrackH, tabTrackH / 2.0f);
+        SolidBrush tabTrackBrush(Color(22, 255, 255, 255));
+        graphics.FillPath(&tabTrackBrush, &tabTrack);
         for (int i = 0; i < 3; ++i) {
-            const REAL tabX = 14.0f + i * 93.0f;
-            GraphicsPath tab;
-            AddRoundRect(tab, tabX, 38.0f, 84.0f, 25.0f, 12.0f);
+            const REAL segmentX = tabTrackX + tabSegmentW * i;
             const bool selected = static_cast<int>(g_islandPage) == i;
-            SolidBrush tabBackground(selected ? Color(112, 103, 173, 255)
-                                               : Color(48, 255, 255, 255));
-            graphics.FillPath(&tabBackground, &tab);
-            DrawText(graphics, tabs[i], tabX + 4, 39, 76, 23, 12,
-                     Color(238, 247, 251, 255), StringAlignmentCenter);
+            if (selected) {
+                GraphicsPath pill;
+                AddRoundRect(pill, segmentX + 3.0f, tabTrackY + 3.0f,
+                             tabSegmentW - 6.0f, tabTrackH - 6.0f, (tabTrackH - 6.0f) / 2.0f);
+                SolidBrush pillBrush(Color(48, 255, 255, 255));
+                graphics.FillPath(&pillBrush, &pill);
+            }
+            DrawText(graphics, tabs[i], segmentX, tabTrackY, tabSegmentW, tabTrackH, 11.5f,
+                     selected ? Color(250, 252, 254, 255) : Color(156, 236, 240, 246),
+                     StringAlignmentCenter);
         }
 
         GraphicsPath playerCard;
         AddRoundRect(playerCard, 12.0f, 70.0f, 436.0f, 84.0f, 15.0f);
-        SolidBrush playerBackground(Color(48, 151, 179, 218));
-        Pen playerBorder(Color(54, 218, 237, 255), 1.0f);
+        SolidBrush playerBackground(Color(24, 255, 255, 255));
         graphics.FillPath(&playerBackground, &playerCard);
-        graphics.DrawPath(&playerBorder, &playerCard);
         GraphicsPath coverFrame;
         AddRoundRect(coverFrame, 22.0f, 80.0f, 64.0f, 64.0f, 11.0f);
-        SolidBrush coverBackground(Color(86, 94, 116, 151));
+        SolidBrush coverBackground(Color(40, 255, 255, 255));
         graphics.FillPath(&coverBackground, &coverFrame);
         if (g_albumArt) {
             graphics.DrawImage(g_albumArt, RectF(22.0f, 80.0f, 64.0f, 64.0f));
         } else {
-            DrawText(graphics, L"♪", 22, 80, 64, 64, 27,
-                     Color(205, 226, 235, 248), StringAlignmentCenter);
-            if (!g_trackTitle.empty()) {
-                DrawText(graphics, L"暂无封面", 22, 128, 64, 12, 8,
-                         Color(180, 226, 235, 248), StringAlignmentCenter);
-            }
+            DrawText(graphics, L"♪", 22, 80, 64, 64, 26,
+                     Color(190, 255, 255, 255), StringAlignmentCenter);
         }
         DrawText(graphics, g_trackTitle.empty() ? L"暂无正在播放的歌曲" : g_trackTitle,
-                 98, 78, 246, 26, 14, Color(255, 250, 250, 255),
+                 98, 80, 248, 22, 13.5f, Color(250, 252, 254, 255),
                  StringAlignmentNear, true);
         DrawText(graphics, !g_trackArtist.empty() ? g_trackArtist
                          : (g_trackTitle.empty() ? L"播放音乐后会自动显示播放器信息"
                                                  : L"播放器未提供歌手信息"),
-                 98, 104, 246, 22, 12, Color(190, 223, 229, 242), StringAlignmentNear);
+                 98, 103, 248, 18, 11, Color(176, 240, 244, 250), StringAlignmentNear);
         DrawText(graphics, !g_trackAlbum.empty() ? g_trackAlbum
                          : (g_trackTitle.empty() ? L"等待播放器提供信息"
                                                  : (g_mediaPlaying ? L"正在播放" : L"已暂停")),
-                 98, 127, 246, 18, 10, Color(142, 202, 215, 229), StringAlignmentNear);
-        DrawText(graphics, L"|◀", 344, 98, 31, 32, 14, Color(255, 245, 248, 255), StringAlignmentCenter);
-        DrawText(graphics, g_mediaPlaying ? L"Ⅱ" : L"▶", 380, 98, 31, 32, 15,
-                 Color(255, 245, 248, 255), StringAlignmentCenter, true);
-        DrawText(graphics, L"▶|", 416, 98, 24, 32, 14,
-                 Color(255, 245, 248, 255), StringAlignmentCenter);
+                 98, 122, 248, 16, 9.5f, Color(132, 232, 238, 246), StringAlignmentNear);
+        DrawMediaControl(graphics, 360.0f, 112.0f, 0, false);
+        DrawMediaControl(graphics, 395.0f, 112.0f, 1, g_mediaPlaying);
+        DrawMediaControl(graphics, 430.0f, 112.0f, 2, false);
 
         if (g_islandPage == IslandPage::Player) {
+            static const int logicalCores = [] {
+                SYSTEM_INFO info{};
+                GetSystemInfo(&info);
+                return static_cast<int>(info.dwNumberOfProcessors);
+            }();
             DrawIslandCard(graphics, 12, 164, 138, 106, L"内存占用",
-                           MemoryUsageText(),
-                           Color(255, 112, 224, 179));
+                           std::to_wstring(g_memory.dwMemoryLoad) + L"%",
+                           MemoryDetailText(), static_cast<int>(g_memory.dwMemoryLoad));
             DrawIslandCard(graphics, 161, 164, 138, 106, L"CPU 占用",
-                           std::to_wstring(g_cpuPercent) + L"%", Color(255, 119, 190, 255));
-            std::wstring weather;
+                           std::to_wstring(g_cpuPercent) + L"%",
+                           std::to_wstring(logicalCores) + L" 逻辑核", g_cpuPercent);
+            std::wstring weatherText;
             {
                 std::lock_guard<std::mutex> lock(g_weatherMutex);
-                weather = g_weatherText;
+                weatherText = g_weatherText;
             }
-            DrawIslandCard(graphics, 310, 164, 138, 106, L"天气", weather,
-                           Color(255, 255, 199, 120));
+            // 天气串格式为 "城市  温度°  描述"，拆成主值和补充两行分别排版
+            std::wstring city, temperature, description;
+            size_t first = weatherText.find(L"  ");
+            if (first != std::wstring::npos) {
+                size_t second = weatherText.find(L"  ", first + 2);
+                if (second != std::wstring::npos) {
+                    city = weatherText.substr(0, first);
+                    temperature = weatherText.substr(first + 2, second - first - 2);
+                    description = weatherText.substr(second + 2);
+                }
+            }
+            std::wstring weatherDetail = description;
+            if (!city.empty()) weatherDetail += L" · " + city;
+            DrawIslandCard(graphics, 310, 164, 138, 106, L"天气",
+                           temperature.empty() ? L"待更新" : temperature,
+                           weatherDetail.empty() ? weatherText : weatherDetail, -1);
         } else if (g_islandPage == IslandPage::Clipboard) {
-            DrawIslandCard(graphics, 12, 164, 436, 106, L"剪贴板（仅本机临时显示）",
-                           g_clipboardText.empty() ? L"剪贴板为空" : g_clipboardText,
-                           Color(255, 179, 157, 255));
-            DrawText(graphics, L"复制当前内容", 339, 238, 97, 25, 10,
-                     Color(255, 230, 236, 255), StringAlignmentCenter, true);
+            GraphicsPath card;
+            AddRoundRect(card, 12.0f, 164.0f, 436.0f, 106.0f, 14.0f);
+            SolidBrush cardFill(Color(26, 255, 255, 255));
+            graphics.FillPath(&cardFill, &card);
+            DrawText(graphics, L"剪贴板（仅本机临时显示）", 25, 173, 300, 16, 10.5f,
+                     Color(148, 255, 255, 255), StringAlignmentNear);
+            DrawText(graphics, g_clipboardText.empty() ? L"剪贴板为空" : g_clipboardText,
+                     25, 191, 298, 40, 12.5f, Color(238, 242, 246, 252), StringAlignmentNear);
+            DrawPillButton(graphics, 330.0f, 234.0f, 105.0f, 26.0f, L"复制当前内容");
         } else {
+            GraphicsPath card;
+            AddRoundRect(card, 12.0f, 164.0f, 436.0f, 106.0f, 14.0f);
+            SolidBrush cardFill(Color(26, 255, 255, 255));
+            graphics.FillPath(&cardFill, &card);
             const std::wstring label = g_tempFiles.empty()
                 ? L"临时目录中没有可显示的文件"
                 : L"最近更新的临时文件（点击打开）";
-            DrawText(graphics, label, 20, 163, 416, 22, 10,
-                     Color(188, 224, 232, 244), StringAlignmentNear);
+            DrawText(graphics, label, 25, 173, 300, 16, 10.5f,
+                     Color(148, 255, 255, 255), StringAlignmentNear);
             for (size_t i = 0; i < std::min<size_t>(2, g_tempFiles.size()); ++i) {
-                DrawText(graphics, g_tempFiles[i], 22, 187 + static_cast<REAL>(i) * 21,
-                         412, 19, 10, Color(240, 246, 249, 255), StringAlignmentNear);
+                DrawText(graphics, g_tempFiles[i], 25, 191 + static_cast<REAL>(i) * 20,
+                         392, 18, 10.5f, Color(232, 246, 249, 255), StringAlignmentNear);
             }
-            DrawText(graphics, L"打开临时文件夹", 330, 240, 108, 24, 10,
-                     Color(255, 230, 236, 255), StringAlignmentCenter, true);
+            DrawPillButton(graphics, 318.0f, 234.0f, 118.0f, 26.0f, L"打开临时文件夹");
         }
         graphics.Restore(contentState);
     }
@@ -3053,8 +3139,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         } else if (window == g_window && g_expanded && !g_islandAnimating) {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            if (y >= 38 && y <= 66 && x >= 14 && x <= 285) {
-                const int tab = (x - 14) / 93;
+            if (y >= 38 && y <= 66 && x >= 12 && x <= 448) {
+                const int tab = std::min(2, (x - 12) / 145);
                 if (tab >= 0 && tab <= 2) {
                     g_islandPage = static_cast<IslandPage>(tab);
                     g_islandPageChangedByUser = true;
@@ -3065,14 +3151,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             } else if (y >= 86 && y <= 151 && x >= 342 && x <= 448) {
                 const int command = x < 378 ? 0 : (x < 414 ? 1 : 2);
                 SendMediaCommandAsync(command);
-            } else if (g_islandPage == IslandPage::Clipboard && y >= 234 && x >= 334) {
+            } else if (g_islandPage == IslandPage::Clipboard && y >= 230 && x >= 326) {
                 CopyClipboardText();
-            } else if (g_islandPage == IslandPage::TempFiles && y >= 183 && y < 240 && !g_tempFiles.empty()) {
+            } else if (g_islandPage == IslandPage::TempFiles && y >= 186 && y < 230 && !g_tempFiles.empty()) {
                 const size_t index = std::min<size_t>(g_tempFiles.size() - 1,
-                    static_cast<size_t>((y - 183) / 21));
+                    static_cast<size_t>((y - 186) / 20));
                 const std::wstring path = TempDirectory() + g_tempFiles[index];
                 ShellExecuteW(window, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            } else if (g_islandPage == IslandPage::TempFiles && y >= 236) {
+            } else if (g_islandPage == IslandPage::TempFiles && y >= 230) {
                 const std::wstring directory = TempDirectory();
                 ShellExecuteW(window, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
