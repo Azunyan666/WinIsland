@@ -1372,6 +1372,62 @@ void ReleaseDockIcons() {
     g_recycleBinIcon = nullptr;
 }
 
+// ---- 分层窗口的 DIB 复用：原来每次 Render 都要 GetDC/CreateCompatibleDC/
+// CreateDIBSection/DeleteObject 一遍，动画期间每秒几十次。尺寸不变时复用同一块。
+struct LayeredSurface {
+    HDC screen = nullptr;
+    HDC memory = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ previous = nullptr;
+    void* bits = nullptr;
+    int width = 0;
+    int height = 0;
+
+    bool Ensure(int w, int h) {
+        // 只增不减：岛的 Morph 动画每帧尺寸都在变，按当前尺寸重建等于没复用。
+        // 分配够大之后，小窗口只用到左上角，交给 UpdateLayeredWindow 的 prcSize 裁。
+        if (memory && dib && bits && width >= w && height >= h) return true;
+        Release();
+        const int allocWidth = std::max(w, width);
+        const int allocHeight = std::max(h, height);
+        screen = GetDC(nullptr);
+        if (!screen) return false;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = allocWidth;
+        info.bmiHeader.biHeight = -allocHeight;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        memory = CreateCompatibleDC(screen);
+        dib = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!memory || !dib || !bits) {
+            Release();
+            return false;
+        }
+        previous = SelectObject(memory, dib);
+        width = allocWidth;
+        height = allocHeight;
+        return true;
+    }
+
+    void Release() {
+        if (memory && previous) SelectObject(memory, previous);
+        if (dib) DeleteObject(dib);
+        if (memory) DeleteDC(memory);
+        if (screen) ReleaseDC(nullptr, screen);
+        screen = nullptr;
+        memory = nullptr;
+        dib = nullptr;
+        previous = nullptr;
+        bits = nullptr;
+        width = 0;
+        height = 0;
+    }
+};
+
+LayeredSurface g_layeredSurface;
+
 void ReloadDockIcons() {
     ReleaseDockIcons();
     LoadDockIcons();
@@ -2494,25 +2550,13 @@ void RenderDockPopup(HWND window) {
     BitmapData data{};
     Rect rect(0, 0, physicalWidth, physicalHeight);
     if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
-    BITMAPINFO bitmapInfo{};
-    bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = physicalWidth;
-    bitmapInfo.bmiHeader.biHeight = -physicalHeight;
-    bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 32;
-    bitmapInfo.bmiHeader.biCompression = BI_RGB;
-    void* pixels = nullptr;
-    HDC screen = GetDC(nullptr);
-    HDC memoryDc = screen ? CreateCompatibleDC(screen) : nullptr;
-    HBITMAP dib = screen ? CreateDIBSection(screen, &bitmapInfo, DIB_RGB_COLORS,
-                                             &pixels, nullptr, 0) : nullptr;
-    if (dib && memoryDc && pixels) {
-        HGDIOBJ previous = SelectObject(memoryDc, dib);
-        auto* destination = static_cast<unsigned char*>(pixels);
+    if (g_layeredSurface.Ensure(physicalWidth, physicalHeight)) {
+        auto* destination = static_cast<unsigned char*>(g_layeredSurface.bits);
         auto* source = static_cast<unsigned char*>(data.Scan0);
         const int rowBytes = physicalWidth * 4;
+        const int destinationStride = g_layeredSurface.width * 4;
         for (int row = 0; row < physicalHeight; ++row) {
-            memcpy(destination + row * rowBytes, source + row * data.Stride, rowBytes);
+            memcpy(destination + row * destinationStride, source + row * data.Stride, rowBytes);
         }
         RECT windowRect{};
         GetWindowRect(window, &windowRect);
@@ -2520,13 +2564,9 @@ void RenderDockPopup(HWND window) {
         SIZE size{ physicalWidth, physicalHeight };
         POINT sourcePoint{};
         BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(window, screen, &destinationPoint, &size, memoryDc,
-                            &sourcePoint, 0, &blend, ULW_ALPHA);
-        SelectObject(memoryDc, previous);
-        DeleteObject(dib);
+        UpdateLayeredWindow(window, g_layeredSurface.screen, &destinationPoint, &size,
+                            g_layeredSurface.memory, &sourcePoint, 0, &blend, ULW_ALPHA);
     }
-    if (memoryDc) DeleteDC(memoryDc);
-    if (screen) ReleaseDC(nullptr, screen);
     canvas.UnlockBits(&data);
 }
 
@@ -2943,28 +2983,15 @@ void Render(HWND window, WindowKind kind) {
     Rect rect(0, 0, physicalWidth, physicalHeight);
     if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
 
-    BITMAPINFO bitmapInfo{};
-    bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = physicalWidth;
-    bitmapInfo.bmiHeader.biHeight = -physicalHeight;
-    bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 32;
-    bitmapInfo.bmiHeader.biCompression = BI_RGB;
-
-    void* pixels = nullptr;
-    HDC screen = GetDC(nullptr);
-    HDC memoryDc = CreateCompatibleDC(screen);
-    HBITMAP dib = CreateDIBSection(screen, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    if (dib && memoryDc && pixels) {
-        HGDIOBJ previous = SelectObject(memoryDc, dib);
-        auto* destination = static_cast<unsigned char*>(pixels);
+    if (g_layeredSurface.Ensure(physicalWidth, physicalHeight)) {
+        auto* destination = static_cast<unsigned char*>(g_layeredSurface.bits);
         auto* source = static_cast<unsigned char*>(data.Scan0);
         const int rowBytes = physicalWidth * 4;
+        const int destinationStride = g_layeredSurface.width * 4;
         for (int row = 0; row < physicalHeight; ++row) {
-            memcpy(destination + row * rowBytes, source + row * data.Stride, rowBytes);
+            memcpy(destination + row * destinationStride, source + row * data.Stride, rowBytes);
         }
-
-    POINT destinationPoint{};
+        POINT destinationPoint{};
         RECT windowRect{};
         GetWindowRect(window, &windowRect);
         destinationPoint.x = windowRect.left;
@@ -2972,14 +2999,9 @@ void Render(HWND window, WindowKind kind) {
         SIZE size{ physicalWidth, physicalHeight };
         POINT sourcePoint{ 0, 0 };
         BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(window, screen, &destinationPoint, &size, memoryDc,
-                            &sourcePoint, 0, &blend, ULW_ALPHA);
-
-        SelectObject(memoryDc, previous);
-        DeleteObject(dib);
+        UpdateLayeredWindow(window, g_layeredSurface.screen, &destinationPoint, &size,
+                            g_layeredSurface.memory, &sourcePoint, 0, &blend, ULW_ALPHA);
     }
-    if (memoryDc) DeleteDC(memoryDc);
-    if (screen) ReleaseDC(nullptr, screen);
     canvas.UnlockBits(&data);
 }
 
@@ -3803,6 +3825,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!g_window || !g_menuBar || !g_dock) {
         CloseAllWindows();
         g_textCache.Clear();
+        g_layeredSurface.Release();
         GdiplusShutdown(g_gdiplusToken);
         return 2;
     }
@@ -3828,6 +3851,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     ReleaseDockIcons();
     g_textCache.Clear();
+    g_layeredSurface.Release();
     GdiplusShutdown(g_gdiplusToken);
     CoUninitialize();
     return static_cast<int>(message.wParam);
