@@ -237,6 +237,7 @@ int g_dockPopupArrowX = 0;
 int g_dockPopupPage = 0;
 int g_dockPopupHoverIndex = -1;
 bool g_dockPopupOpenDownloadsHover = false;
+int g_dockPopupFolderIndex = -1;  // 弹层当前展示的是 Dock 上第几个文件夹（用于点标题重命名）
 Bitmap* g_albumArt = nullptr;
 std::vector<std::wstring> g_tempFiles;
 std::wstring g_clipboardText;
@@ -1984,6 +1985,7 @@ void OpenDockFolderPopup(int folderIndex, int anchorX) {
     CloseDockPopup();
     g_dockPopupFolderTrail.clear();
     g_dockPopupAnchorX = anchorX;
+    g_dockPopupFolderIndex = folderIndex;
     SetDockPopupFolderContents(folder.children, folder.name);
     ShowDockPopupWindow();
 }
@@ -2036,6 +2038,7 @@ void CloseDockPopup() {
     g_dockPopupPage = 0;
     g_dockPopupHoverIndex = -1;
     g_dockPopupOpenDownloadsHover = false;
+    g_dockPopupFolderIndex = -1;
     g_dockPopupWidth = 0;
     g_dockPopupHeight = 0;
     g_dockPopupArrowX = 0;
@@ -2063,6 +2066,27 @@ void HandleDockPopupClick(int x, int y) {
         g_dockPopupFolderTrail.pop_back();
         SetDockPopupFolderContents(previous.second, previous.first);
         RenderDockPopup(g_dockPopup);
+        return;
+    }
+    // 点弹层顶部标题即重命名这个文件夹（子文件夹视图里标题是导航标题，不改）
+    if (g_dockPopupType == DockPopupType::Folder && g_dockPopupFolderTrail.empty() &&
+        g_dockPopupFolderIndex >= 0 &&
+        g_dockPopupFolderIndex < static_cast<int>(g_dockItems.size()) &&
+        g_dockItems[g_dockPopupFolderIndex].type == DockEntryType::Folder &&
+        y >= 2 && y <= 38 && x >= 46 && x <= g_dockPopupWidth - 46) {
+        KillTimer(g_dock, kDockPopupPollTimerId);
+        const std::wstring renamed =
+            PromptFolderName(g_dockPopup, g_dockItems[g_dockPopupFolderIndex].name);
+        if (!renamed.empty() && renamed != g_dockItems[g_dockPopupFolderIndex].name) {
+            g_dockItems[g_dockPopupFolderIndex].name = renamed;
+            g_dockPopupTitle = renamed;
+            SaveDockItems();
+        }
+        if (g_dockPopup) {
+            SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
+            RenderDockPopup(g_dockPopup);
+        }
+        Render(g_dock, WindowKind::Dock);
         return;
     }
     if (g_dockPopupType == DockPopupType::Stack &&
