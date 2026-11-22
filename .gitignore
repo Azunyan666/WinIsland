@@ -12,3 +12,7 @@ MacIslandApp/dock.ini
 # 测试与截图产物
 MacIslandApp/test-run/
 MacIslandApp/visual-test/
+
+# 编译临时目录
+MacIslandApp/.tmp/
+MacIslandApp/dock.ini.tmp

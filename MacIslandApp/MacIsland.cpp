@@ -109,11 +109,11 @@ constexpr UINT kBarCollapseIsland = 1442;
 constexpr UINT kBarShowDock = 1443;
 constexpr UINT kBarHelp = 1451;
 constexpr UINT kBarAbout = 1452;
-constexpr UINT kDockRemoveFolder = 1501;
-constexpr UINT kDockDissolveFolder = 1502;
+constexpr UINT kDockRemoveFolder = 1501;constexpr UINT kDockDissolveFolder = 1502;
 constexpr UINT kDockEmptyRecycleBin = 1503;
 constexpr UINT kDockOpenRecycleBin = 1504;
 constexpr UINT kDockOpenDownloads = 1505;
+constexpr UINT kDockRenameFolder = 1506;
 constexpr int kDockEntrySpacing = 64;
 constexpr int kDockFolderDropRadius = 22;
 constexpr int kDockSpecialSpacing = 58;
@@ -1092,32 +1092,40 @@ std::wstring ReadIniString(const wchar_t* section, const wchar_t* key,
 void SaveDockItems() {
     const std::wstring path = DockConfigFile();
     if (path.empty()) return;
+    // 先写临时文件再整体替换：否则删应用/解散文件夹后，旧的 [AppN] 段和
+    // Child* 键会留在 ini 里（只写不清），文件越用越脏。
+    const std::wstring temp = path + L".tmp";
+    DeleteFileW(temp.c_str());
     wchar_t value[16]{};
     swprintf_s(value, L"%zu", g_dockItems.size());
-    WritePrivateProfileStringW(L"Dock", L"Count", value, path.c_str());
+    WritePrivateProfileStringW(L"Dock", L"Count", value, temp.c_str());
     for (size_t i = 0; i < g_dockItems.size(); ++i) {
         wchar_t section[32]{};
         swprintf_s(section, L"App%zu", i);
         WritePrivateProfileStringW(section, L"Type",
             g_dockItems[i].type == DockEntryType::Folder ? L"Folder" : L"Application",
-            path.c_str());
-        WritePrivateProfileStringW(section, L"Name", g_dockItems[i].name.c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Command", g_dockItems[i].command.c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Icon", g_dockItems[i].iconFile.c_str(), path.c_str());
+            temp.c_str());
+        WritePrivateProfileStringW(section, L"Name", g_dockItems[i].name.c_str(), temp.c_str());
+        WritePrivateProfileStringW(section, L"Command", g_dockItems[i].command.c_str(), temp.c_str());
+        WritePrivateProfileStringW(section, L"Icon", g_dockItems[i].iconFile.c_str(), temp.c_str());
         swprintf_s(value, L"%zu", g_dockItems[i].children.size());
-        WritePrivateProfileStringW(section, L"ChildCount", value, path.c_str());
+        WritePrivateProfileStringW(section, L"ChildCount", value, temp.c_str());
         for (size_t child = 0; child < g_dockItems[i].children.size(); ++child) {
             wchar_t key[48]{};
             swprintf_s(key, L"Child%zuName", child);
             WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].name.c_str(), path.c_str());
+                g_dockItems[i].children[child].name.c_str(), temp.c_str());
             swprintf_s(key, L"Child%zuCommand", child);
             WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].command.c_str(), path.c_str());
+                g_dockItems[i].children[child].command.c_str(), temp.c_str());
             swprintf_s(key, L"Child%zuIcon", child);
             WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].iconFile.c_str(), path.c_str());
+                g_dockItems[i].children[child].iconFile.c_str(), temp.c_str());
         }
+    }
+    if (!MoveFileExW(temp.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp.c_str());
     }
 }
 
@@ -1619,7 +1627,7 @@ void AddDockItemToFolder(int itemIndex, int folderIndex) {
     }
     g_dockItems.erase(g_dockItems.begin() + itemIndex);
     if (itemIndex < folderIndex) --folderIndex;
-    g_dockItems[folderIndex].name = L"应用文件夹";
+    // 不再强制改名：往里拖图标时保留用户给文件夹起的名字
     ReloadDockIcons();
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
@@ -2805,6 +2813,116 @@ void ShowRecycleBinMenu(HWND owner) {
     }
 }
 
+// ---- 文件夹重命名：一个最小的模态输入窗（Enter 确定 / Esc 取消） ----
+HWND g_inputWindow = nullptr;
+HWND g_inputEdit = nullptr;
+bool g_inputAccepted = false;
+std::wstring g_inputText;
+
+LRESULT CALLBACK TextInputProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+    case WM_COMMAND:
+        if (HIWORD(wParam) == BN_CLICKED) {
+            const int id = LOWORD(wParam);
+            if (id == IDOK) {
+                wchar_t buffer[128]{};
+                if (g_inputEdit) GetWindowTextW(g_inputEdit, buffer, 128);
+                g_inputText = buffer;
+                g_inputAccepted = true;
+                DestroyWindow(window);
+                return 0;
+            }
+            if (id == IDCANCEL) {
+                g_inputAccepted = false;
+                DestroyWindow(window);
+                return 0;
+            }
+        }
+        break;
+    case WM_CLOSE:
+        g_inputAccepted = false;
+        DestroyWindow(window);
+        return 0;
+    case WM_DESTROY:
+        g_inputWindow = nullptr;
+        g_inputEdit = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    static bool classReady = false;
+    if (!classReady) {
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = TextInputProc;
+        windowClass.hInstance = instance;
+        windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        windowClass.lpszClassName = L"MacIslandTextInput";
+        classReady = RegisterClassExW(&windowClass) != 0;
+        if (!classReady) return current;
+    }
+
+    constexpr int dialogWidth = 380;
+    constexpr int dialogHeight = 158;
+    HMONITOR monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{ sizeof(info) };
+    GetMonitorInfoW(monitor, &info);
+    const int x = info.rcWork.left +
+        ((info.rcWork.right - info.rcWork.left) - dialogWidth) / 2;
+    const int y = info.rcWork.top +
+        ((info.rcWork.bottom - info.rcWork.top) - dialogHeight) / 2;
+
+    g_inputAccepted = false;
+    g_inputText = current;
+    g_inputWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MacIslandTextInput",
+                                   L"重命名文件夹", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                                   x, y, dialogWidth, dialogHeight, owner, nullptr, instance,
+                                   nullptr);
+    if (!g_inputWindow) return current;
+
+    const HFONT uiFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HWND label = CreateWindowExW(0, L"STATIC", L"文件夹名称", WS_CHILD | WS_VISIBLE,
+                                 20, 12, 200, 18, g_inputWindow, nullptr, instance, nullptr);
+    g_inputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", current.c_str(),
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                  20, 34, 340, 26, g_inputWindow,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)),
+                                  instance, nullptr);
+    HWND okButton = CreateWindowExW(0, L"BUTTON", L"确定",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                    200, 76, 76, 28, g_inputWindow,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)),
+                                    instance, nullptr);
+    HWND cancelButton = CreateWindowExW(0, L"BUTTON", L"取消",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                        286, 76, 76, 28, g_inputWindow,
+                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)),
+                                        instance, nullptr);
+    if (uiFont) {
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
+        SendMessageW(g_inputEdit, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
+        SendMessageW(okButton, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
+        SendMessageW(cancelButton, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
+    }
+    SendMessageW(g_inputEdit, EM_SETLIMITTEXT, 32, 0);
+    SendMessageW(g_inputEdit, EM_SETSEL, 0, -1);
+
+    ShowWindow(g_inputWindow, SW_SHOW);
+    SetForegroundWindow(g_inputWindow);
+    SetFocus(g_inputEdit);
+
+    MSG message{};
+    while (g_inputWindow && GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (g_inputWindow && IsDialogMessageW(g_inputWindow, &message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return g_inputAccepted ? g_inputText : current;
+}
+
 void ShowContextMenu(HWND owner) {
     HMENU menu = CreatePopupMenu();
     const bool dockMenu = owner == g_dock;
@@ -2821,6 +2939,7 @@ void ShowContextMenu(HWND owner) {
             std::wstring removeLabel = L"从 Dock 移除“" + g_dockItems[hovered].name + L"”";
             AppendMenuW(menu, MF_STRING, kRemoveDockApp, removeLabel.c_str());
             if (g_dockItems[hovered].type == DockEntryType::Folder) {
+                AppendMenuW(menu, MF_STRING, kDockRenameFolder, L"重命名文件夹...");
                 AppendMenuW(menu, MF_STRING, kDockDissolveFolder, L"解散此应用文件夹");
             }
         }
@@ -2853,6 +2972,18 @@ void ShowContextMenu(HWND owner) {
     case kRemoveDockApp:
         RemoveDockApplication(hovered);
         return;
+    case kDockRenameFolder: {
+        if (hovered >= 0 && hovered < static_cast<int>(g_dockItems.size()) &&
+            g_dockItems[hovered].type == DockEntryType::Folder) {
+            const std::wstring renamed = PromptFolderName(owner, g_dockItems[hovered].name);
+            if (!renamed.empty() && renamed != g_dockItems[hovered].name) {
+                g_dockItems[hovered].name = renamed;
+                SaveDockItems();
+                Render(g_dock, WindowKind::Dock);
+            }
+        }
+        return;
+    }
     case kDockDissolveFolder:
         DissolveDockFolder(hovered);
         return;
