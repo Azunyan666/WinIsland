@@ -25,6 +25,7 @@
 #include <atomic>
 #include <thread>
 #include <memory>
+#include <map>
 #include <winhttp.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -1497,20 +1498,64 @@ void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, R
     path.CloseFigure();
 }
 
+// ---- 字体/格式缓存：DrawText 每帧被调用几十次，原来每次都要新建
+// FontFamily/Font/SolidBrush/StringFormat，动画期间每秒上千次 GDI+ 对象创建。
+// 字体只有少数几档字号+粗细，格式只有 alignment×wrap 四种组合，全部缓存起来。
+struct TextStyleCache {
+    std::map<int, std::unique_ptr<Font>> fonts;            // key = 字号*4 + 粗体位
+    std::map<int, std::unique_ptr<StringFormat>> formats;  // key = alignment*2 + wrap
+    std::unique_ptr<FontFamily> family;
+
+    FontFamily* GetFamily() {
+        if (!family) family = std::make_unique<FontFamily>(L"Segoe UI");
+        return family.get();
+    }
+
+    Font* GetFont(REAL size, bool bold) {
+        const int key = static_cast<int>(std::lround(size * 4.0f)) * 2 + (bold ? 1 : 0);
+        auto found = fonts.find(key);
+        if (found != fonts.end()) return found->second.get();
+        auto font = std::make_unique<Font>(GetFamily(), size,
+                                           bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        Font* raw = font.get();
+        fonts.emplace(key, std::move(font));
+        return raw;
+    }
+
+    StringFormat* GetFormat(StringAlignment alignment, bool wrap) {
+        const int key = static_cast<int>(alignment) * 2 + (wrap ? 1 : 0);
+        auto found = formats.find(key);
+        if (found != formats.end()) return found->second.get();
+        auto format = std::make_unique<StringFormat>();
+        format->SetAlignment(alignment);
+        format->SetLineAlignment(StringAlignmentCenter);
+        format->SetTrimming(StringTrimmingEllipsisCharacter);
+        // 默认单行：不关换行的话，长标题会折成第二行并压出边框
+        if (!wrap) format->SetFormatFlags(StringFormatFlagsNoWrap);
+        StringFormat* raw = format.get();
+        formats.emplace(key, std::move(format));
+        return raw;
+    }
+
+    // GDI+ 对象必须在 GdiplusShutdown 之前释放
+    void Clear() {
+        fonts.clear();
+        formats.clear();
+        family.reset();
+    }
+};
+
+TextStyleCache g_textCache;
+
 void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,
               REAL height, REAL size, Color color, StringAlignment alignment,
               bool bold, bool wrap) {
-    FontFamily family(L"Segoe UI");
-    Font font(&family, size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+    Font* font = g_textCache.GetFont(size, bold);
+    StringFormat* format = g_textCache.GetFormat(alignment, wrap);
+    if (!font || !format) return;
     SolidBrush brush(color);
-    StringFormat format;
-    format.SetAlignment(alignment);
-    format.SetLineAlignment(StringAlignmentCenter);
-    format.SetTrimming(StringTrimmingEllipsisCharacter);
-    // 默认单行：不关换行的话，长标题（如超长歌名、长应用名）会折成第二行并压出边框。
-    if (!wrap) format.SetFormatFlags(StringFormatFlagsNoWrap);
     RectF bounds(x, y, width, height);
-    graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, bounds, &format, &brush);
+    graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), font, bounds, format, &brush);
 }
 
 REAL DockItemCenter(int index);
@@ -3757,6 +3802,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::Island)));
     if (!g_window || !g_menuBar || !g_dock) {
         CloseAllWindows();
+        g_textCache.Clear();
         GdiplusShutdown(g_gdiplusToken);
         return 2;
     }
@@ -3781,6 +3827,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
 
     ReleaseDockIcons();
+    g_textCache.Clear();
     GdiplusShutdown(g_gdiplusToken);
     CoUninitialize();
     return static_cast<int>(message.wParam);
