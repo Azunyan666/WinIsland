@@ -110,10 +110,9 @@ constexpr UINT kBarCollapseIsland = 1442;
 constexpr UINT kBarShowDock = 1443;
 constexpr UINT kBarHelp = 1451;
 constexpr UINT kBarAbout = 1452;
-constexpr UINT kDockRemoveFolder = 1501;constexpr UINT kDockDissolveFolder = 1502;
+constexpr UINT kDockDissolveFolder = 1502;
 constexpr UINT kDockEmptyRecycleBin = 1503;
 constexpr UINT kDockOpenRecycleBin = 1504;
-constexpr UINT kDockOpenDownloads = 1505;
 constexpr UINT kDockRenameFolder = 1506;
 constexpr int kDockEntrySpacing = 64;
 constexpr int kDockFolderDropRadius = 22;
@@ -255,7 +254,6 @@ std::wstring g_clipboardText;
 std::wstring g_trackTitle;
 std::wstring g_trackArtist;
 std::wstring g_trackAlbum;
-std::wstring g_trackSource;
 bool g_mediaPlaying = false;
 std::atomic<bool> g_mediaBusy = false;
 ULONGLONG g_lastMediaUpdate = 0;
@@ -3703,7 +3701,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         g_trackTitle = std::move(snapshot->title);
         g_trackArtist = std::move(snapshot->artist);
         g_trackAlbum = std::move(snapshot->album);
-        g_trackSource = std::move(snapshot->source);
         g_mediaPlaying = snapshot->playing;
         if (trackChanged) {
             ReleaseAlbumArt();
