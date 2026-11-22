@@ -1267,45 +1267,29 @@ Bitmap* CreateFolderDockIcon(const DockItem& folder) {
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     graphics.Clear(Color(0, 0, 0, 0));
+    // 外层保持原来的白色圆角底板（Dock 上用来表示"这是一个文件夹"）
+    GraphicsPath background;
+    AddRoundRect(background, 1.0f, 1.0f, 70.0f, 70.0f, 18.0f);
+    SolidBrush backgroundFill(Color(156, 237, 235, 231));
+    Pen backgroundEdge(Color(170, 255, 255, 255), 1.0f);
+    graphics.FillPath(&backgroundFill, &background);
+    graphics.DrawPath(&backgroundEdge, &background);
 
-    // 不再画白色底板：文件夹图标直接由子图标拼成，和弹层里的图标风格一致
-    const size_t count = std::min<size_t>(9, folder.children.size());
-    if (count == 0) return icon;
-
-    int columns = 1;
-    REAL tile = 46.0f;
-    REAL gap = 0.0f;
-    if (count > 4) {
-        columns = 3;
-        tile = 20.0f;
-        gap = 3.0f;
-    } else if (count > 1) {
-        columns = 2;
-        tile = 30.0f;
-        gap = 4.0f;
-    }
-    const int rows = static_cast<int>((count + columns - 1) / columns);
-    const REAL totalWidth = tile * columns + gap * (columns - 1);
-    const REAL totalHeight = tile * rows + gap * (rows - 1);
-    const REAL originX = (static_cast<REAL>(kDockIconCacheSize) - totalWidth) / 2.0f;
-    const REAL originY = (static_cast<REAL>(kDockIconCacheSize) - totalHeight) / 2.0f;
-
-    for (size_t index = 0; index < count; ++index) {
-        const int column = static_cast<int>(index) % columns;
-        const int row = static_cast<int>(index) / columns;
-        const REAL x = originX + static_cast<REAL>(column) * (tile + gap);
-        const REAL y = originY + static_cast<REAL>(row) * (tile + gap);
+    for (size_t index = 0; index < std::min<size_t>(9, folder.children.size()); ++index) {
+        const REAL x = 7.0f + static_cast<REAL>(index % 3) * 19.0f;
+        const REAL y = 7.0f + static_cast<REAL>(index / 3) * 19.0f;
+        // 子图标不再各自垫一块白色小方块，直接画在文件夹底板上
         if (folder.children[index].type == DockEntryType::Folder) {
-            DrawText(graphics, L"•••", x, y, tile, tile, tile * 0.45f,
-                     Color(230, 74, 82, 96), StringAlignmentCenter);
+            DrawText(graphics, L"•••", x, y, 17.0f, 17.0f, 8.0f,
+                     Color(225, 74, 82, 96), StringAlignmentCenter);
             continue;
         }
         std::unique_ptr<Bitmap> childIcon(LoadDockItemIcon(folder.children[index]));
         if (childIcon) {
-            graphics.DrawImage(childIcon.get(), RectF(x, y, tile, tile));
+            graphics.DrawImage(childIcon.get(), RectF(x + 0.5f, y + 0.5f, 16.0f, 16.0f));
         } else {
             DrawText(graphics, std::wstring(1, folder.children[index].glyph),
-                     x, y, tile, tile, tile * 0.5f,
+                     x, y, 17.0f, 17.0f, 9.0f,
                      Color(238, 62, 73, 91), StringAlignmentCenter, true);
         }
     }
