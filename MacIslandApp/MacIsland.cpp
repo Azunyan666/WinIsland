@@ -2045,6 +2045,149 @@ void CloseDockPopup() {
     if (popup && IsWindow(popup)) DestroyWindow(popup);
 }
 
+// ---- 弹层标题原地重命名：用无边框输入框盖住标题条，回车确认 / Esc 取消 ----
+HWND g_inlineEditHost = nullptr;
+HWND g_inlineEdit = nullptr;
+WNDPROC g_inlineEditOldProc = nullptr;
+bool g_inlineEditClosing = false;
+bool g_dockPopupTitleEditing = false;
+int g_inlineEditFolderIndex = -1;
+constexpr COLORREF kInlineFieldColor = RGB(246, 244, 247);
+
+void CommitInlineTitleEdit(bool accept);
+void BeginInlineTitleEdit();
+
+LRESULT CALLBACK InlineTitleHostProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_CTLCOLOREDIT) {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkColor(dc, kInlineFieldColor);
+        SetTextColor(dc, RGB(37, 39, 46));
+        static HBRUSH fieldBrush = CreateSolidBrush(kInlineFieldColor);
+        return reinterpret_cast<LRESULT>(fieldBrush);
+    }
+    if (message == WM_CLOSE) {
+        CommitInlineTitleEdit(false);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+LRESULT CALLBACK InlineTitleEditProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_KEYDOWN) {
+        if (wParam == VK_RETURN) { CommitInlineTitleEdit(true); return 0; }
+        if (wParam == VK_ESCAPE) { CommitInlineTitleEdit(false); return 0; }
+    }
+    if (message == WM_KILLFOCUS) {
+        CommitInlineTitleEdit(true);
+        return 0;
+    }
+    return CallWindowProcW(g_inlineEditOldProc, window, message, wParam, lParam);
+}
+
+void BeginInlineTitleEdit() {
+    if (g_dockPopupTitleEditing || !g_dockPopup ||
+        g_dockPopupType != DockPopupType::Folder || !g_dockPopupFolderTrail.empty()) return;
+    const int index = g_dockPopupFolderIndex;
+    if (index < 0 || index >= static_cast<int>(g_dockItems.size()) ||
+        g_dockItems[index].type != DockEntryType::Folder) return;
+
+    KillTimer(g_dock, kDockPopupPollTimerId);
+    g_dockPopupTitleEditing = true;
+    g_inlineEditFolderIndex = index;
+    RenderDockPopup(g_dockPopup);
+
+    RECT popupRect{};
+    if (!GetWindowRect(g_dockPopup, &popupRect)) {
+        g_dockPopupTitleEditing = false;
+        return;
+    }
+    const int fieldX = 14;
+    const int fieldY = 4;
+    const int fieldWidth = std::max(60, g_dockPopupWidth - 28);
+    const int fieldHeight = 34;
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    static bool hostClassReady = false;
+    if (!hostClassReady) {
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = InlineTitleHostProc;
+        windowClass.hInstance = instance;
+        windowClass.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
+        windowClass.lpszClassName = L"MacIslandInlineEdit";
+        hostClassReady = RegisterClassExW(&windowClass) != 0;
+        if (!hostClassReady) {
+            g_dockPopupTitleEditing = false;
+            return;
+        }
+    }
+    g_inlineEditHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MacIslandInlineEdit", L"",
+                                       WS_POPUP, popupRect.left + fieldX, popupRect.top + fieldY,
+                                       fieldWidth, fieldHeight, g_dockPopup, nullptr, instance, nullptr);
+    if (!g_inlineEditHost) {
+        g_dockPopupTitleEditing = false;
+        return;
+    }
+    g_inlineEdit = CreateWindowExW(0, L"EDIT", g_dockItems[index].name.c_str(),
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL,
+                                   2, 2, fieldWidth - 4, fieldHeight - 4, g_inlineEditHost, nullptr,
+                                   instance, nullptr);
+    if (g_inlineEdit) {
+        static HFONT titleFont = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                             DEFAULT_PITCH, L"Microsoft YaHei UI");
+        if (titleFont) SendMessageW(g_inlineEdit, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont), TRUE);
+        SendMessageW(g_inlineEdit, EM_SETLIMITTEXT, 32, 0);
+        SendMessageW(g_inlineEdit, EM_SETSEL, 0, -1);
+        g_inlineEditOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+            g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InlineTitleEditProc)));
+    }
+    ShowWindow(g_inlineEditHost, SW_SHOW);
+    // 弹层本身是 WS_EX_NOACTIVATE，直接 SetForegroundWindow 常被拒；
+    // 临时挂到前台线程的输入队列上，才能把键盘焦点交给输入框（中文输入法也依赖它）。
+    HWND foreground = GetForegroundWindow();
+    const DWORD foregroundThread = foreground
+        ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    const DWORD currentThread = GetCurrentThreadId();
+    const bool attached = foregroundThread != 0 && foregroundThread != currentThread &&
+        AttachThreadInput(foregroundThread, currentThread, TRUE) != FALSE;
+    SetForegroundWindow(g_inlineEditHost);
+    BringWindowToTop(g_inlineEditHost);
+    SetFocus(g_inlineEdit);
+    if (attached) AttachThreadInput(foregroundThread, currentThread, FALSE);
+}
+
+void CommitInlineTitleEdit(bool accept) {
+    if (!g_inlineEditHost || g_inlineEditClosing) return;
+    g_inlineEditClosing = true;
+    wchar_t buffer[128]{};
+    if (g_inlineEdit) GetWindowTextW(g_inlineEdit, buffer, 128);
+    const int index = g_inlineEditFolderIndex;
+    if (g_inlineEdit && g_inlineEditOldProc) {
+        SetWindowLongPtrW(g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_inlineEditOldProc));
+    }
+    DestroyWindow(g_inlineEditHost);
+    g_inlineEditHost = nullptr;
+    g_inlineEdit = nullptr;
+    g_inlineEditOldProc = nullptr;
+    g_inlineEditFolderIndex = -1;
+    if (accept && buffer[0] != L'\0' && index >= 0 &&
+        index < static_cast<int>(g_dockItems.size()) &&
+        g_dockItems[index].name != buffer) {
+        g_dockItems[index].name = buffer;
+        g_dockPopupTitle = g_dockItems[index].name;
+        SaveDockItems();
+    }
+    g_inlineEditClosing = false;
+    g_dockPopupTitleEditing = false;
+    if (g_dockPopup) {
+        SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
+        RenderDockPopup(g_dockPopup);
+    }
+    Render(g_dock, WindowKind::Dock);
+}
+
 void DrawPopupBitmapFit(Graphics& graphics, Bitmap* bitmap, const RectF& bounds) {
     if (!bitmap || bitmap->GetLastStatus() != Ok || bitmap->GetWidth() == 0 ||
         bitmap->GetHeight() == 0) return;
@@ -2059,6 +2202,11 @@ void DrawPopupBitmapFit(Graphics& graphics, Bitmap* bitmap, const RectF& bounds)
 
 void HandleDockPopupClick(int x, int y) {
     if (!g_dockPopup || g_dockPopupType == DockPopupType::None) return;
+    // 标题正在原地编辑时，点击弹层其它位置视为"确认并结束编辑"，不触发跳转
+    if (g_dockPopupTitleEditing) {
+        CommitInlineTitleEdit(true);
+        return;
+    }
     const int bodyHeight = DockPopupBodyHeight();
     if (g_dockPopupType == DockPopupType::Folder &&
         !g_dockPopupFolderTrail.empty() && y < 42 && x < 48) {
@@ -2068,25 +2216,13 @@ void HandleDockPopupClick(int x, int y) {
         RenderDockPopup(g_dockPopup);
         return;
     }
-    // 点弹层顶部标题即重命名这个文件夹（子文件夹视图里标题是导航标题，不改）
+    // 点弹层顶部标题条即原地改名（子文件夹视图里标题是导航标题，不改）
     if (g_dockPopupType == DockPopupType::Folder && g_dockPopupFolderTrail.empty() &&
-        g_dockPopupFolderIndex >= 0 &&
+        !g_dockPopupTitleEditing && g_dockPopupFolderIndex >= 0 &&
         g_dockPopupFolderIndex < static_cast<int>(g_dockItems.size()) &&
         g_dockItems[g_dockPopupFolderIndex].type == DockEntryType::Folder &&
-        y >= 2 && y <= 38 && x >= 46 && x <= g_dockPopupWidth - 46) {
-        KillTimer(g_dock, kDockPopupPollTimerId);
-        const std::wstring renamed =
-            PromptFolderName(g_dockPopup, g_dockItems[g_dockPopupFolderIndex].name);
-        if (!renamed.empty() && renamed != g_dockItems[g_dockPopupFolderIndex].name) {
-            g_dockItems[g_dockPopupFolderIndex].name = renamed;
-            g_dockPopupTitle = renamed;
-            SaveDockItems();
-        }
-        if (g_dockPopup) {
-            SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
-            RenderDockPopup(g_dockPopup);
-        }
-        Render(g_dock, WindowKind::Dock);
+        y >= 0 && y <= 42 && x >= 16 && x <= g_dockPopupWidth - 16) {
+        BeginInlineTitleEdit();
         return;
     }
     if (g_dockPopupType == DockPopupType::Stack &&
@@ -2174,9 +2310,17 @@ void RenderDockPopup(HWND window) {
         DrawText(graphics, L"‹", 10.0f, 8.0f, 30.0f, 28.0f, 19.0f,
                  Color(228, 53, 61, 73), StringAlignmentCenter);
     }
-    DrawText(graphics, g_dockPopupTitle, 18.0f, 9.0f,
-             static_cast<REAL>(width - 36), 27.0f, 17.0f,
-             Color(242, 37, 39, 46), StringAlignmentCenter);
+    if (g_dockPopupTitleEditing) {
+        // 原地编辑时，标题位置画成一块浅色输入底板，真实输入框盖在上面
+        GraphicsPath field;
+        AddRoundRect(field, 14.0f, 4.0f, static_cast<REAL>(width - 28), 34.0f, 10.0f);
+        SolidBrush fieldBrush(Color(255, 246, 244, 247));
+        graphics.FillPath(&fieldBrush, &field);
+    } else {
+        DrawText(graphics, g_dockPopupTitle, 18.0f, 9.0f,
+                 static_cast<REAL>(width - 36), 27.0f, 17.0f,
+                 Color(242, 37, 39, 46), StringAlignmentCenter);
+    }
 
     g_dockPopupEntryRects.assign(g_dockPopupEntries.size(), RECT{});
     const size_t first = static_cast<size_t>(g_dockPopupPage * DockPopupPageSize());
