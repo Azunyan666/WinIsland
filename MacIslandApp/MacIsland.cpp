@@ -200,6 +200,7 @@ POINT g_dockPressPoint{};
 int g_dockDragX = -1;
 int g_dockDragY = -1;
 bool g_dockDragging = false;
+int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
 DWORD64 g_prevUser = 0;
@@ -263,6 +264,7 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
               bool bold = false, bool wrap = false);
 void StartIslandMorph(bool expand);
 void UpdateWindowPosition(HWND window, WindowKind kind);
+std::wstring PromptFolderName(HWND owner, const std::wstring& current);
 
 std::wstring SettingsFile() {
     wchar_t executable[MAX_PATH]{};
@@ -1603,6 +1605,8 @@ void CombineDockItems(int source, int target) {
     g_dockItems.erase(g_dockItems.begin() + high);
     g_dockItems.erase(g_dockItems.begin() + low);
     g_dockItems.insert(g_dockItems.begin() + low, std::move(folder));
+    // 记下刚生成文件夹的位置：拖拽结束后再弹命名框（不能在拖拽处理中间弹模态窗）
+    g_pendingFolderRename = low;
     ReloadDockIcons();
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
@@ -3343,6 +3347,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             ResetDockDragState();
             Render(g_dock, WindowKind::Dock);
+            // 刚合并出的文件夹：拖拽状态已复位，可以安全地弹命名框
+            if (g_pendingFolderRename >= 0 &&
+                g_pendingFolderRename < static_cast<int>(g_dockItems.size())) {
+                const int index = g_pendingFolderRename;
+                g_pendingFolderRename = -1;
+                const std::wstring renamed = PromptFolderName(window, g_dockItems[index].name);
+                if (!renamed.empty() && renamed != g_dockItems[index].name) {
+                    g_dockItems[index].name = renamed;
+                    SaveDockItems();
+                }
+                Render(g_dock, WindowKind::Dock);
+            }
         }
         return 0;
     case WM_RBUTTONUP:
