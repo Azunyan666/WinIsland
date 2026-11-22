@@ -811,7 +811,7 @@ void DrawIslandCard(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
     DrawText(graphics, title, x + 13, y + 9, width - 26, 16, 10.5f,
              Color(148, 255, 255, 255), StringAlignmentNear);
     DrawText(graphics, value, x + 13, y + 27, width - 26, 30, 20,
-             Color(246, 250, 252, 255), StringAlignmentNear, true);
+             ui::TextPrimary(), StringAlignmentNear, true);
     if (!detail.empty()) {
         DrawText(graphics, detail, x + 13, y + 59, width - 26, 15, 10.5f,
                  Color(140, 236, 242, 248), StringAlignmentNear);
@@ -2750,9 +2750,9 @@ void RenderIslandContent(Graphics& graphics, int width, int height, const Graphi
         auto drawIslandContent = [&](Graphics& canvasTarget) {
             Graphics& graphics = canvasTarget;
         DrawText(graphics, L"WinIsland", 16, 3, 170, 30, 15,
-                 Color(252, 250, 250, 252), StringAlignmentNear, true);
+                 ui::TextPrimary(), StringAlignmentNear, true);
         DrawText(graphics, CurrentDate() + L"  " + CurrentTime(), 240, 3, 208, 30, 11.5f,
-                 Color(158, 226, 232, 242), StringAlignmentFar);
+                 ui::TextSecondary(), StringAlignmentFar);
 
         // 分段控件：三等分铺满内容宽度，消除右侧空白；选中段只提亮，不再用蓝色药丸
         static constexpr wchar_t* tabs[] = { L"总览", L"剪贴板", L"临时文件" };
@@ -2776,7 +2776,7 @@ void RenderIslandContent(Graphics& graphics, int width, int height, const Graphi
                 graphics.FillPath(&pillBrush, &pill);
             }
             DrawText(graphics, tabs[i], segmentX, tabTrackY, tabSegmentW, tabTrackH, 11.5f,
-                     selected ? Color(250, 252, 254, 255) : Color(156, 236, 240, 246),
+                     selected ? ui::TextPrimary() : ui::TextTertiary(),
                      StringAlignmentCenter);
         }
 
@@ -2795,7 +2795,7 @@ void RenderIslandContent(Graphics& graphics, int width, int height, const Graphi
                      Color(190, 255, 255, 255), StringAlignmentCenter);
         }
         DrawText(graphics, g_trackTitle.empty() ? L"暂无正在播放的歌曲" : g_trackTitle,
-                 98, 80, 248, 22, 13.5f, Color(250, 252, 254, 255),
+                 98, 80, 248, 22, 13.5f, ui::TextPrimary(),
                  StringAlignmentNear, true);
         DrawText(graphics, !g_trackArtist.empty() ? g_trackArtist
                          : (g_trackTitle.empty() ? L"播放音乐后会自动显示播放器信息"
