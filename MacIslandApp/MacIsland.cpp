@@ -2710,11 +2710,11 @@ void Render(HWND window, WindowKind kind) {
                      Color(238, 228, 233, 241), StringAlignmentCenter);
         }
     } else {
-        const GraphicsState contentState = graphics.Save();
         const REAL morphProgress = IslandMorphProgress();
-        if (g_islandAnimating) {
-            graphics.SetClip(&capsule, CombineModeIntersect);
-        }
+        // 把展开态内容包成一个可绘制到任意目标（主画布或离屏层）的函数，
+        // 动画期间先画到离屏层再带 alpha 合成，做出"盒子先张开、内容随后浮现"的错峰。
+        auto drawIslandContent = [&](Graphics& canvasTarget) {
+            Graphics& graphics = canvasTarget;
         DrawText(graphics, L"WinIsland", 16, 3, 170, 30, 15,
                  Color(252, 250, 250, 252), StringAlignmentNear, true);
         DrawText(graphics, CurrentDate() + L"  " + CurrentTime(), 240, 3, 208, 30, 11.5f,
@@ -2835,7 +2835,38 @@ void Render(HWND window, WindowKind kind) {
             }
             DrawPillButton(graphics, 318.0f, 234.0f, 118.0f, 26.0f, L"打开临时文件夹");
         }
-        graphics.Restore(contentState);
+        };
+        if (!g_islandAnimating) {
+            drawIslandContent(graphics);
+        } else {
+            // 错峰：进度 45% 之前胶囊单独长大，之后内容淡入并上移 6px 归位
+            const REAL alpha = std::clamp((morphProgress - 0.45f) / 0.55f, 0.0f, 1.0f);
+            if (alpha > 0.02f) {
+                Bitmap layer(width, height, PixelFormat32bppPARGB);
+                {
+                    Graphics layerGraphics(&layer);
+                    layerGraphics.SetSmoothingMode(SmoothingModeAntiAlias);
+                    layerGraphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+                    layerGraphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+                    layerGraphics.Clear(Color(0, 0, 0, 0));
+                    drawIslandContent(layerGraphics);
+                }
+                ImageAttributes attributes;
+                ColorMatrix matrix = {
+                    alpha, 0.0f, 0.0f, 0.0f, 0.0f,
+                    0.0f, alpha, 0.0f, 0.0f, 0.0f,
+                    0.0f, 0.0f, alpha, 0.0f, 0.0f,
+                    0.0f, 0.0f, 0.0f, alpha, 0.0f,
+                    0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+                attributes.SetColorMatrix(&matrix, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+                const REAL offsetY = (1.0f - alpha) * 6.0f;
+                graphics.SetClip(&capsule, CombineModeIntersect);
+                graphics.DrawImage(&layer, RectF(0.0f, offsetY, static_cast<REAL>(width),
+                                                 static_cast<REAL>(height)),
+                                   0.0f, 0.0f, static_cast<REAL>(width),
+                                   static_cast<REAL>(height), UnitPixel, &attributes);
+            }
+        }
     }
 
     BitmapData data{};

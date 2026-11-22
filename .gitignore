@@ -16,3 +16,7 @@ MacIslandApp/visual-test/
 # 编译临时目录
 MacIslandApp/.tmp/
 MacIslandApp/dock.ini.tmp
+
+# UI 验证小工具产物
+MacIslandApp/.tools/*.exe
+MacIslandApp/.tools/*.obj
