@@ -120,6 +120,23 @@ constexpr int kDockSpecialSpacing = 58;
 constexpr int kDockSpecialCount = 3;
 constexpr int kDockSpecialWidth = 194;
 
+// 三块组件（顶部栏 / 灵动岛 / Dock）共用同一套视觉规范：
+// 字号、圆角、颜色只在这里定义一次，避免再出现"一个组件一个样"。
+namespace ui {
+constexpr REAL TextTitle = 15.0f;
+constexpr REAL TextBody = 12.5f;
+constexpr REAL TextSmall = 11.0f;
+constexpr REAL TextTiny = 10.0f;
+constexpr REAL RadiusCard = 14.0f;
+constexpr REAL RadiusChip = 10.0f;
+
+inline Color TextPrimary() { return Color(248, 250, 252, 255); }
+inline Color TextSecondary() { return Color(204, 232, 238, 246); }
+inline Color TextTertiary() { return Color(142, 198, 206, 218); }
+inline Color Accent() { return Color(220, 137, 170, 255); }
+inline Color Glass(BYTE alpha) { return Color(alpha, 72, 83, 101); }
+}  // namespace ui
+
 enum class WindowKind : LONG_PTR { Island = 1, MenuBar = 2, Dock = 3, DockPopup = 4 };
 enum class IslandPage { Player, Clipboard, TempFiles };
 enum class DockEntryType { Application, Folder };
@@ -812,6 +829,20 @@ void DrawPillButton(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
              Color(238, 246, 250, 255), StringAlignmentCenter);
 }
 
+// Dock 悬停气泡：应用图标和右侧固定项共用同一个画法（原来有两份一模一样的代码）
+void DrawDockTooltip(Graphics& graphics, REAL centerX, const std::wstring& text) {
+    constexpr REAL tooltipWidth = 78.0f;
+    constexpr REAL tooltipHeight = 20.0f;
+    GraphicsPath pill;
+    AddRoundRect(pill, centerX - tooltipWidth / 2.0f, 0.0f,
+                 tooltipWidth, tooltipHeight, ui::RadiusChip);
+    SolidBrush fill(Color(198, 20, 24, 32));
+    graphics.FillPath(&fill, &pill);
+    DrawText(graphics, text, centerX - tooltipWidth / 2.0f + 6.0f, 0.0f,
+             tooltipWidth - 12.0f, tooltipHeight, ui::TextSmall, ui::TextPrimary(),
+             StringAlignmentCenter);
+}
+
 // 用路径画播放控件，替掉 "|◀ ▶ ▶|" 这种字形拼出来的假图标。kind: 0 上一首 / 1 播放暂停 / 2 下一首
 void DrawMediaControl(Graphics& graphics, REAL centerX, REAL centerY, int kind, bool playing) {
     SolidBrush ink(Color(246, 252, 254, 255));
@@ -1327,7 +1358,9 @@ void DrawWindowsLogo(Graphics& graphics, REAL x, REAL y, REAL size, Color color)
 }
 
 BYTE GlassOpacity() {
-    static constexpr BYTE levels[] = { 48, 76, 112 };
+    // 没有实时模糊可依靠，透明度过低会让顶部栏/Dock 在深色壁纸上"没有底"，
+    // 三档整体抬到 72/100/136，仍保留"高透明 → 清晰"的差异。
+    static constexpr BYTE levels[] = { 72, 100, 136 };
     return levels[std::clamp(g_glassLevel, 0, 2)];
 }
 
@@ -2306,11 +2339,16 @@ void Render(HWND window, WindowKind kind) {
         const BYTE backgroundAlpha = kind == WindowKind::MenuBar
             ? static_cast<BYTE>(std::min(190, GlassOpacity() + 24))
             : GlassOpacity();
-        SolidBrush liquidGlass(Color(backgroundAlpha, 72, 83, 101));
+        SolidBrush liquidGlass(ui::Glass(backgroundAlpha));
         graphics.FillPath(&liquidGlass, &capsule);
 
-        if (kind == WindowKind::Dock) {
-            Pen border(Color(84, 255, 255, 255), 1.0f);
+        if (kind == WindowKind::MenuBar) {
+            // 顶部栏贴屏幕上缘，不需要描边；只在下沿加一根极淡的发丝线分界
+            Pen hairline(Color(30, 10, 12, 18), 1.0f);
+            graphics.DrawLine(&hairline, 0.0f, static_cast<REAL>(height) - 1.0f,
+                              static_cast<REAL>(width), static_cast<REAL>(height) - 1.0f);
+        } else {
+            Pen border(Color(76, 255, 255, 255), 1.0f);
             graphics.DrawPath(&border, &capsule);
         }
     }
@@ -2330,15 +2368,18 @@ void Render(HWND window, WindowKind kind) {
                 graphics.FillPath(&highlightBrush, &highlight);
             }
             DrawText(graphics, labels[i], starts[i] + 7.0f, 1.0f,
-                     widths[i] - 14.0f, 30.0f, 13,
-                     Color(238, 246, 250, 255), StringAlignmentCenter);
+                     widths[i] - 14.0f, 30.0f, ui::TextBody,
+                     ui::TextPrimary(), StringAlignmentCenter);
         }
-        DrawText(graphics, BatteryText() + L"   " + CurrentDate() + L"   " + CurrentTime(),
-                 static_cast<REAL>(width - 470), 1, 450, 30, 13,
-                 Color(230, 246, 248, 252), StringAlignmentFar);
+        // 右侧状态用同一个字号和圆点分隔；窄屏只留时间，避免和菜单文字挤在一起
+        std::wstring status = BatteryText();
+        status += L"   ·   " + CurrentDate() + L"   ·   " + CurrentTime();
+        if (width < 1200) status = CurrentTime();
+        DrawText(graphics, status, static_cast<REAL>(width) - 476.0f, 1.0f, 460.0f, 30.0f,
+                 ui::TextBody, ui::TextSecondary(), StringAlignmentFar);
     } else if (kind == WindowKind::Dock) {
         const REAL separatorX = static_cast<REAL>(DockLeftSectionWidth());
-        Pen separator(Color(112, 255, 255, 255), 1.0f);
+        Pen separator(Color(92, 255, 255, 255), 1.0f);
         graphics.DrawLine(&separator, separatorX, 42.0f,
                           separatorX, static_cast<REAL>(kDockBackgroundY + kDockBackgroundH - 8));
 
@@ -2400,7 +2441,7 @@ void Render(HWND window, WindowKind kind) {
             GraphicsPath selected;
             AddRoundRect(selected, static_cast<REAL>(iconRect.left),
                          static_cast<REAL>(iconRect.top), 50, 50, 12);
-            Pen selectedEdge(Color(96, 255, 255, 255), 1.0f);
+            Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);
             graphics.DrawPath(&selectedEdge, &selected);
         }
 
@@ -2414,7 +2455,7 @@ void Render(HWND window, WindowKind kind) {
         }
         if (g_dockHoverX >= DockLeftSectionWidth() &&
             DockSpecialAtX(g_dockHoverX) == DockSpecial::Downloads) {
-            Pen selectedEdge(Color(96, 255, 255, 255), 1.0f);
+            Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);
             GraphicsPath selected;
             AddRoundRect(selected, downloadsCenter - 25, iconY - 2, 50, 50, 12);
             graphics.DrawPath(&selectedEdge, &selected);
@@ -2435,30 +2476,13 @@ void Render(HWND window, WindowKind kind) {
 
         const int hovered = HoveredDockIndex();
         if (hovered >= 0) {
-            const REAL center = DockItemCenter(hovered);
-            GraphicsPath tooltip;
-            AddRoundRect(tooltip, center - 38.0f, 0.0f, 76.0f, 19.0f, 9.5f);
-            SolidBrush tooltipBackground(Color(190, 18, 22, 30));
-            Pen tooltipBorder(Color(70, 255, 255, 255), 1.0f);
-            graphics.FillPath(&tooltipBackground, &tooltip);
-            graphics.DrawPath(&tooltipBorder, &tooltip);
-            DrawText(graphics, g_dockItems[hovered].name, center - 36.0f, 1.0f,
-                     72.0f, 17.0f, 11.0f, Color(245, 247, 249, 255),
-                     StringAlignmentCenter);
+            DrawDockTooltip(graphics, DockItemCenter(hovered), g_dockItems[hovered].name);
         }
         const DockSpecial hoveredSpecial = DockSpecialAtX(g_dockHoverX);
         if (hoveredSpecial != DockSpecial::None) {
-            const REAL center = DockSpecialCenter(hoveredSpecial);
             std::wstring name = hoveredSpecial == DockSpecial::Stack ? L"叠放" :
                 (hoveredSpecial == DockSpecial::Downloads ? L"下载" : L"回收站");
-            GraphicsPath tooltip;
-            AddRoundRect(tooltip, center - 38.0f, 0.0f, 76.0f, 19.0f, 9.5f);
-            SolidBrush tooltipBackground(Color(190, 18, 22, 30));
-            Pen tooltipBorder(Color(70, 255, 255, 255), 1.0f);
-            graphics.FillPath(&tooltipBackground, &tooltip);
-            graphics.DrawPath(&tooltipBorder, &tooltip);
-            DrawText(graphics, name, center - 36.0f, 1.0f, 72.0f, 17.0f, 11.0f,
-                     Color(245, 247, 249, 255), StringAlignmentCenter);
+            DrawDockTooltip(graphics, DockSpecialCenter(hoveredSpecial), name);
         }
         if (g_dockDragging && g_dockDragTarget >= 0) {
             const REAL center = DockItemCenter(g_dockDragTarget);
