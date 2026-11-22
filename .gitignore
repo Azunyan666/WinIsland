@@ -20,3 +20,6 @@ MacIslandApp/dock.ini.tmp
 # UI 验证小工具产物
 MacIslandApp/.tools/*.exe
 MacIslandApp/.tools/*.obj
+
+# 多文件编译的中间产物目录
+MacIslandApp/obj/
