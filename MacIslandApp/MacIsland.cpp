@@ -65,8 +65,8 @@ constexpr int kDockPopupStackWidth = 550;
 constexpr int kDockPopupArrowHeight = 18;
 constexpr UINT kAnimationFrameMs = 16;
 constexpr ULONGLONG kAnimationDurationMs = 260;
-constexpr int kCollapsedW = 320;
-constexpr int kCollapsedH = 30;
+constexpr int kCollapsedW = 232;
+constexpr int kCollapsedH = 34;  // 与顶部栏 kMenuBarH 等高，收起时读作"刘海"
 constexpr int kExpandedW = 460;
 constexpr int kExpandedH = 290;
 constexpr int kMenuBarH = 34;
@@ -1347,12 +1347,6 @@ std::wstring FormatNetworkRate(ULONGLONG bytesPerSecond) {
     return value;
 }
 
-std::wstring WifiSpeedText() {
-    if (!g_hasWifiAdapter) return L"Wi-Fi 未连接";
-    return L"↓ " + FormatNetworkRate(g_networkInPerSecond) +
-           L"   ↑ " + FormatNetworkRate(g_networkOutPerSecond);
-}
-
 std::wstring MemoryUsageText() {
     const double usedGiB = static_cast<double>(g_memory.ullTotalPhys - g_memory.ullAvailPhys) /
                            (1024.0 * 1024.0 * 1024.0);
@@ -2226,15 +2220,18 @@ void Render(HWND window, WindowKind kind) {
     graphics.Clear(Color(0, 0, 0, 0));
 
     GraphicsPath capsule;
+    REAL islandCapsuleX = 0.0f;
+    REAL islandCapsuleWidth = 0.0f;
     if (kind == WindowKind::Island) {
         const REAL progress = IslandMorphProgress();
-        const REAL collapsedX = 10.0f;
-        const REAL collapsedWidth = static_cast<REAL>(kCollapsedW - 20);
+        // 收起态让胶囊占满窗口宽度、圆角等于高度的一半，读数才像"胶囊"而不是"细条"
+        const REAL collapsedWidth = static_cast<REAL>(kCollapsedW);
         const REAL expandedWidth = static_cast<REAL>(kExpandedW - 16);
-        const REAL capsuleX = collapsedX + (8.0f - collapsedX) * progress;
-        const REAL capsuleWidth = collapsedWidth + (expandedWidth - collapsedWidth) * progress;
-        const REAL radius = 11.0f + (24.0f - 11.0f) * progress;
-        AddRoundRect(capsule, capsuleX, 0.0f, capsuleWidth,
+        const REAL collapsedRadius = static_cast<REAL>(kCollapsedH) / 2.0f;
+        islandCapsuleX = 0.0f + (8.0f - 0.0f) * progress;
+        islandCapsuleWidth = collapsedWidth + (expandedWidth - collapsedWidth) * progress;
+        const REAL radius = collapsedRadius + (24.0f - collapsedRadius) * progress;
+        AddRoundRect(capsule, islandCapsuleX, 0.0f, islandCapsuleWidth,
                      static_cast<REAL>(height), radius);
     } else if (kind == WindowKind::Dock) {
         AddRoundRect(capsule, 7.0f, static_cast<REAL>(kDockBackgroundY),
@@ -2243,10 +2240,14 @@ void Render(HWND window, WindowKind kind) {
         capsule.AddRectangle(RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)));
     }
     if (kind == WindowKind::Island) {
-        SolidBrush notch(Color(250, 3, 4, 7));
-        Pen notchEdge(Color(82, 255, 255, 255), 1.0f);
+        // 深色玻璃：顶部略亮、底部收暗，用渐变 + 顶部内高光代替 1px 描边，去掉"白线"感
+        LinearGradientBrush notch(
+            RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)),
+            Color(248, 18, 20, 28), Color(248, 7, 8, 12), LinearGradientModeVertical);
         graphics.FillPath(&notch, &capsule);
-        graphics.DrawPath(&notchEdge, &capsule);
+        Pen topLight(Color(30, 255, 255, 255), 1.0f);
+        graphics.DrawLine(&topLight, islandCapsuleX + 22.0f, 1.0f,
+                          islandCapsuleX + islandCapsuleWidth - 22.0f, 1.0f);
     } else {
         const BYTE backgroundAlpha = kind == WindowKind::MenuBar
             ? static_cast<BYTE>(std::min(190, GlassOpacity() + 24))
@@ -2421,13 +2422,26 @@ void Render(HWND window, WindowKind kind) {
             graphics.DrawLine(&insertMark, slotCenter, 34.0f, slotCenter, 86.0f);
         }
     } else if ((!g_expanded && !g_islandAnimating) || IslandMorphProgress() < 0.08f) {
-        SolidBrush indicator(Color(255, 104, 215, 174));
-        graphics.FillEllipse(&indicator, 25.0f, 12.0f, 5.0f, 5.0f);
-        SolidBrush camera(Color(120, 42, 46, 54));
-        graphics.FillEllipse(&camera, 49.0f, 10.0f, 5.0f, 5.0f);
-        DrawText(graphics, WifiSpeedText(), 68.0f, 2.0f,
-                 static_cast<REAL>(width - 82), 26.0f, 11.0f,
-                 Color(238, 246, 250, 255), StringAlignmentCenter);
+        // 收起态只留 Wi-Fi 上下行：箭头固定在单元格左端，数值右对齐在等宽单元格里，
+        // 速率位数变化时整行不会左右抖动；未连接 Wi-Fi 时退化为单行居中提示。
+        if (!g_hasWifiAdapter) {
+            DrawText(graphics, L"Wi-Fi 未连接", 16.0f, 0.0f,
+                     static_cast<REAL>(width - 32), static_cast<REAL>(height), 12.5f,
+                     Color(236, 214, 219, 228), StringAlignmentCenter);
+        } else {
+            constexpr REAL cellWidth = 96.0f;
+            constexpr REAL cellGap = 8.0f;
+            const REAL contentLeft =
+                (static_cast<REAL>(width) - (cellWidth * 2.0f + cellGap)) / 2.0f;
+            const REAL cellHeight = static_cast<REAL>(height);
+            // 每列把"箭头+数值"当成一个整体居中，箭头和数字不会被拉开
+            DrawText(graphics, L"↓ " + FormatNetworkRate(g_networkInPerSecond),
+                     contentLeft, 0.0f, cellWidth, cellHeight, 12.5f,
+                     Color(238, 228, 233, 241), StringAlignmentCenter);
+            DrawText(graphics, L"↑ " + FormatNetworkRate(g_networkOutPerSecond),
+                     contentLeft + cellWidth + cellGap, 0.0f, cellWidth, cellHeight, 12.5f,
+                     Color(238, 228, 233, 241), StringAlignmentCenter);
+        }
     } else {
         const GraphicsState contentState = graphics.Save();
         const REAL morphProgress = IslandMorphProgress();
