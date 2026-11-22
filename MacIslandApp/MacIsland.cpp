@@ -137,6 +137,16 @@ inline Color Accent() { return Color(220, 137, 170, 255); }
 inline Color Glass(BYTE alpha) { return Color(alpha, 72, 83, 101); }
 }  // namespace ui
 
+// ---- DPI 缩放：布局一律用逻辑像素（96dpi 基准），只在窗口尺寸和画布上换算成物理像素 ----
+UINT g_uiDpi = 96;
+REAL g_uiScale = 1.0f;
+
+inline int ScalePx(int value) { return static_cast<int>(std::lround(value * g_uiScale)); }
+inline REAL ScaleF(REAL value) { return value * g_uiScale; }
+inline int UnscalePx(int value) {
+    return static_cast<int>(std::lround(value / g_uiScale));
+}
+
 enum class WindowKind : LONG_PTR { Island = 1, MenuBar = 2, Dock = 3, DockPopup = 4 };
 enum class IslandPage { Player, Clipboard, TempFiles };
 enum class DockEntryType { Application, Folder };
@@ -1850,19 +1860,22 @@ void UpdateWindowPosition(HWND window, WindowKind kind) {
         width = DockWidth();
         height = kDockH;
     }
+    // 布局按逻辑像素算，落到窗口上用物理像素
+    const int physicalWidth = ScalePx(width);
+    const int physicalHeight = ScalePx(height);
     HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{ sizeof(info) };
     GetMonitorInfoW(monitor, &info);
-    int x = info.rcWork.left + ((info.rcWork.right - info.rcWork.left) - width) / 2;
-    int y = info.rcWork.top + 10;
+    int x = info.rcWork.left + ((info.rcWork.right - info.rcWork.left) - physicalWidth) / 2;
+    int y = info.rcWork.top + ScalePx(10);
     if (kind == WindowKind::MenuBar) {
         x = info.rcMonitor.left;
         y = info.rcMonitor.top;
     } else if (kind == WindowKind::Island) {
-        x = info.rcMonitor.left + ((info.rcMonitor.right - info.rcMonitor.left) - width) / 2;
+        x = info.rcMonitor.left + ((info.rcMonitor.right - info.rcMonitor.left) - physicalWidth) / 2;
         y = info.rcMonitor.top;
     } else {
-        y = info.rcWork.bottom - height - 8;
+        y = info.rcWork.bottom - physicalHeight - ScalePx(8);
     }
     HWND insertAfter = HWND_TOP;
     if (kind == WindowKind::Island) {
@@ -1878,7 +1891,7 @@ void UpdateWindowPosition(HWND window, WindowKind kind) {
             g_islandTemporarilyTopmost = false;
         }
     }
-    SetWindowPos(window, insertAfter, x, y, width, height,
+    SetWindowPos(window, insertAfter, x, y, physicalWidth, physicalHeight,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
@@ -1928,28 +1941,32 @@ void ShowDockPopupWindow() {
     MONITORINFO monitorInfo{ sizeof(monitorInfo) };
     GetMonitorInfoW(monitor, &monitorInfo);
     const RECT work = monitorInfo.rcWork;
-    int x = static_cast<int>(dockRect.left) + g_dockPopupAnchorX - width / 2;
-    const int minX = static_cast<int>(work.left) + 8;
-    const int maxX = std::max(minX, static_cast<int>(work.right) - width - 8);
+    const int physicalWidth = ScalePx(width);
+    const int physicalHeight = ScalePx(height);
+    int x = static_cast<int>(dockRect.left) + ScalePx(g_dockPopupAnchorX) - physicalWidth / 2;
+    const int minX = static_cast<int>(work.left) + ScalePx(8);
+    const int maxX = std::max(minX, static_cast<int>(work.right) - physicalWidth - ScalePx(8));
     x = std::clamp(x, minX, maxX);
-    const int arrowTipY = static_cast<int>(dockRect.top) + kDockBaseY - kDockIconSize - 3;
-    int y = std::max(static_cast<int>(work.top) + 4, arrowTipY - height);
-    g_dockPopupArrowX = std::clamp(static_cast<int>(dockRect.left) +
-                                   g_dockPopupAnchorX - x, 24, width - 24);
+    const int arrowTipY = static_cast<int>(dockRect.top) +
+                          ScalePx(kDockBaseY - kDockIconSize - 3);
+    int y = std::max(static_cast<int>(work.top) + ScalePx(4), arrowTipY - physicalHeight);
+    g_dockPopupArrowX = std::clamp(
+        UnscalePx(static_cast<int>(dockRect.left) + ScalePx(g_dockPopupAnchorX) - x),
+        24, width - 24);
     g_dockPopupWidth = width;
     g_dockPopupHeight = height;
 
     if (!g_dockPopup) {
         const DWORD extendedStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         g_dockPopup = CreateWindowExW(extendedStyle, L"MacIslandNativeWindow",
-            L"MacIsland Dock Popup", WS_POPUP, x, y, width, height,
+            L"MacIsland Dock Popup", WS_POPUP, x, y, physicalWidth, physicalHeight,
             g_dock, nullptr, GetModuleHandleW(nullptr),
             reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::DockPopup)));
     }
     if (!g_dockPopup) return;
     // 弹层是临时浮层：Dock 本身留在桌面层，但弹层必须盖在普通应用窗口之上，
     // 否则打开文件夹时会被前台窗口挡住。
-    SetWindowPos(g_dockPopup, HWND_TOPMOST, x, y, width, height,
+    SetWindowPos(g_dockPopup, HWND_TOPMOST, x, y, physicalWidth, physicalHeight,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
     RenderDockPopup(g_dockPopup);
@@ -2099,10 +2116,10 @@ void BeginInlineTitleEdit() {
         g_dockPopupTitleEditing = false;
         return;
     }
-    const int fieldX = 14;
-    const int fieldY = 4;
-    const int fieldWidth = std::max(60, g_dockPopupWidth - 28);
-    const int fieldHeight = 34;
+    const int fieldX = ScalePx(14);
+    const int fieldY = ScalePx(4);
+    const int fieldWidth = std::max(ScalePx(60), ScalePx(g_dockPopupWidth) - ScalePx(28));
+    const int fieldHeight = ScalePx(34);
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
     static bool hostClassReady = false;
@@ -2128,10 +2145,11 @@ void BeginInlineTitleEdit() {
     }
     g_inlineEdit = CreateWindowExW(0, L"EDIT", g_dockItems[index].name.c_str(),
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL,
-                                   2, 2, fieldWidth - 4, fieldHeight - 4, g_inlineEditHost, nullptr,
+                                   ScalePx(2), ScalePx(2), fieldWidth - ScalePx(4),
+                                   fieldHeight - ScalePx(4), g_inlineEditHost, nullptr,
                                    instance, nullptr);
     if (g_inlineEdit) {
-        static HFONT titleFont = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        static HFONT titleFont = CreateFontW(-ScalePx(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                              DEFAULT_PITCH, L"Microsoft YaHei UI");
@@ -2277,12 +2295,15 @@ void RenderDockPopup(HWND window) {
     const int height = g_dockPopupHeight;
     const int bodyHeight = DockPopupBodyHeight();
     if (width <= 0 || height <= 0) return;
-    Bitmap canvas(width, height, PixelFormat32bppPARGB);
+    const int physicalWidth = ScalePx(width);
+    const int physicalHeight = ScalePx(height);
+    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
     Graphics graphics(&canvas);
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     graphics.Clear(Color(0, 0, 0, 0));
+    if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
 
     GraphicsPath shadow;
     AddRoundRect(shadow, 4.0f, 7.0f, static_cast<REAL>(width - 8),
@@ -2426,12 +2447,12 @@ void RenderDockPopup(HWND window) {
     }
 
     BitmapData data{};
-    Rect rect(0, 0, width, height);
+    Rect rect(0, 0, physicalWidth, physicalHeight);
     if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
     BITMAPINFO bitmapInfo{};
     bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = width;
-    bitmapInfo.bmiHeader.biHeight = -height;
+    bitmapInfo.bmiHeader.biWidth = physicalWidth;
+    bitmapInfo.bmiHeader.biHeight = -physicalHeight;
     bitmapInfo.bmiHeader.biPlanes = 1;
     bitmapInfo.bmiHeader.biBitCount = 32;
     bitmapInfo.bmiHeader.biCompression = BI_RGB;
@@ -2444,14 +2465,14 @@ void RenderDockPopup(HWND window) {
         HGDIOBJ previous = SelectObject(memoryDc, dib);
         auto* destination = static_cast<unsigned char*>(pixels);
         auto* source = static_cast<unsigned char*>(data.Scan0);
-        const int rowBytes = width * 4;
-        for (int row = 0; row < height; ++row) {
+        const int rowBytes = physicalWidth * 4;
+        for (int row = 0; row < physicalHeight; ++row) {
             memcpy(destination + row * rowBytes, source + row * data.Stride, rowBytes);
         }
         RECT windowRect{};
         GetWindowRect(window, &windowRect);
         POINT destinationPoint{ windowRect.left, windowRect.top };
-        SIZE size{ width, height };
+        SIZE size{ physicalWidth, physicalHeight };
         POINT sourcePoint{};
         BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
         UpdateLayeredWindow(window, screen, &destinationPoint, &size, memoryDc,
@@ -2480,13 +2501,15 @@ void Render(HWND window, WindowKind kind) {
         height = static_cast<int>(std::lround(kCollapsedH +
             (kExpandedH - kCollapsedH) * progress));
     } else if (kind == WindowKind::MenuBar) {
-        width = GetSystemMetrics(SM_CXSCREEN);
+        width = static_cast<int>(std::lround(GetSystemMetrics(SM_CXSCREEN) / g_uiScale));
         height = kMenuBarH;
     } else {
         width = DockWidth();
         height = kDockH;
     }
-    Bitmap canvas(width, height, PixelFormat32bppPARGB);
+    const int physicalWidth = ScalePx(width);
+    const int physicalHeight = ScalePx(height);
+    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
     Graphics graphics(&canvas);
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     // Layered windows use alpha blending; ClearType would add colored subpixel fringes.
@@ -2494,6 +2517,8 @@ void Render(HWND window, WindowKind kind) {
     graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     graphics.Clear(Color(0, 0, 0, 0));
+    // 缩放后所有布局代码仍按 96dpi 的逻辑坐标书写
+    if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
 
     GraphicsPath capsule;
     REAL islandCapsuleX = 0.0f;
@@ -2870,13 +2895,13 @@ void Render(HWND window, WindowKind kind) {
     }
 
     BitmapData data{};
-    Rect rect(0, 0, width, height);
+    Rect rect(0, 0, physicalWidth, physicalHeight);
     if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
 
     BITMAPINFO bitmapInfo{};
     bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = width;
-    bitmapInfo.bmiHeader.biHeight = -height;
+    bitmapInfo.bmiHeader.biWidth = physicalWidth;
+    bitmapInfo.bmiHeader.biHeight = -physicalHeight;
     bitmapInfo.bmiHeader.biPlanes = 1;
     bitmapInfo.bmiHeader.biBitCount = 32;
     bitmapInfo.bmiHeader.biCompression = BI_RGB;
@@ -2889,8 +2914,8 @@ void Render(HWND window, WindowKind kind) {
         HGDIOBJ previous = SelectObject(memoryDc, dib);
         auto* destination = static_cast<unsigned char*>(pixels);
         auto* source = static_cast<unsigned char*>(data.Scan0);
-        const int rowBytes = width * 4;
-        for (int row = 0; row < height; ++row) {
+        const int rowBytes = physicalWidth * 4;
+        for (int row = 0; row < physicalHeight; ++row) {
             memcpy(destination + row * rowBytes, source + row * data.Stride, rowBytes);
         }
 
@@ -2899,7 +2924,7 @@ void Render(HWND window, WindowKind kind) {
         GetWindowRect(window, &windowRect);
         destinationPoint.x = windowRect.left;
         destinationPoint.y = windowRect.top;
-        SIZE size{ width, height };
+        SIZE size{ physicalWidth, physicalHeight };
         POINT sourcePoint{ 0, 0 };
         BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
         UpdateLayeredWindow(window, screen, &destinationPoint, &size, memoryDc,
@@ -3066,8 +3091,8 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
         if (!classReady) return current;
     }
 
-    constexpr int dialogWidth = 380;
-    constexpr int dialogHeight = 158;
+    const int dialogWidth = ScalePx(380);
+    const int dialogHeight = ScalePx(158);
     HMONITOR monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{ sizeof(info) };
     GetMonitorInfoW(monitor, &info);
@@ -3086,20 +3111,24 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
 
     const HFONT uiFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     HWND label = CreateWindowExW(0, L"STATIC", L"文件夹名称", WS_CHILD | WS_VISIBLE,
-                                 20, 12, 200, 18, g_inputWindow, nullptr, instance, nullptr);
+                                 ScalePx(20), ScalePx(12), ScalePx(200), ScalePx(18),
+                                 g_inputWindow, nullptr, instance, nullptr);
     g_inputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", current.c_str(),
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                  20, 34, 340, 26, g_inputWindow,
+                                  ScalePx(20), ScalePx(34), ScalePx(340), ScalePx(26),
+                                  g_inputWindow,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)),
                                   instance, nullptr);
     HWND okButton = CreateWindowExW(0, L"BUTTON", L"确定",
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                                    200, 76, 76, 28, g_inputWindow,
+                                    ScalePx(200), ScalePx(76), ScalePx(76), ScalePx(28),
+                                    g_inputWindow,
                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)),
                                     instance, nullptr);
     HWND cancelButton = CreateWindowExW(0, L"BUTTON", L"取消",
                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                        286, 76, 76, 28, g_inputWindow,
+                                        ScalePx(286), ScalePx(76), ScalePx(76), ScalePx(28),
+                                        g_inputWindow,
                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)),
                                         instance, nullptr);
     if (uiFont) {
@@ -3279,8 +3308,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             POINT cursor{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             RECT bounds{};
             GetWindowRect(window, &bounds);
-            const int localX = cursor.x - bounds.left;
-            const int localY = cursor.y - bounds.top;
+            const int localX = UnscalePx(cursor.x - bounds.left);
+            const int localY = UnscalePx(cursor.y - bounds.top);
             return localY >= 0 && localY < kMenuBarH && MenuBarItemAtX(localX) >= 0
                 ? HTCLIENT : HTTRANSPARENT;
         }
@@ -3302,8 +3331,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_MOUSEMOVE:
         if (window == g_dockPopup) {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
             int hovered = -1;
             for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
                 if (PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) {
@@ -3322,7 +3351,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
             TrackMouseEvent(&tracking);
         } else if (window == g_menuBar) {
-            const int hover = MenuBarItemAtX(GET_X_LPARAM(lParam));
+            const int hover = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
             if (hover != g_menuBarHoverItem) {
                 g_menuBarHoverItem = hover;
                 Render(g_menuBar, WindowKind::MenuBar);
@@ -3341,9 +3370,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
             TrackMouseEvent(&tracking);
         } else if (static_cast<WindowKind>(GetWindowLongPtrW(window, GWLP_USERDATA)) == WindowKind::Dock) {
-            g_dockHoverX = GET_X_LPARAM(lParam);
+            g_dockHoverX = UnscalePx(GET_X_LPARAM(lParam));
             if (g_dockDragging) {
-                UpdateDockDragPosition(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                UpdateDockDragPosition(UnscalePx(GET_X_LPARAM(lParam)),
+                                       UnscalePx(GET_Y_LPARAM(lParam)));
             }
             Render(g_dock, WindowKind::Dock);
             TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
@@ -3383,9 +3413,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             POINT cursor{};
             GetCursorPos(&cursor);
             ScreenToClient(g_dock, &cursor);
-            UpdateDockDragPosition(cursor.x, cursor.y);
+            const int logicalX = UnscalePx(cursor.x);
+            const int logicalY = UnscalePx(cursor.y);
+            UpdateDockDragPosition(logicalX, logicalY);
             if (!g_dockButtonHeld) {
-                const int dropX = cursor.x;
+                const int dropX = logicalX;
                 KillTimer(g_dock, kDockDragPollTimerId);
                 FinishDockDrag(dropX);
                 ResetDockDragState();
@@ -3400,6 +3432,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 POINT cursor{};
                 GetCursorPos(&cursor);
                 ScreenToClient(g_dock, &cursor);
+                cursor.x = UnscalePx(cursor.x);
+                cursor.y = UnscalePx(cursor.y);
                 g_dockDragging = true;
                 g_dockDragSource = g_dockPressedIndex;
                 g_dockDragTarget = -1;
@@ -3485,8 +3519,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDOWN:
         if (window == g_dock) {
             CloseDockPopup();
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
             g_dockPressedIndex = y >= 20 && y <= kDockH - 3 ? DockEntryAtX(x) : -1;
             g_dockButtonHeld = true;
             g_dockPressPoint = POINT{ x, y };
@@ -3502,13 +3536,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         break;
     case WM_LBUTTONUP:
         if (window == g_dockPopup) {
-            HandleDockPopupClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            HandleDockPopupClick(UnscalePx(GET_X_LPARAM(lParam)),
+                                 UnscalePx(GET_Y_LPARAM(lParam)));
         } else if (window == g_menuBar) {
-            const int item = MenuBarItemAtX(GET_X_LPARAM(lParam));
+            const int item = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
             if (item >= 0) ShowMenuBarPopup(item);
         } else if (window == g_window && g_expanded && !g_islandAnimating) {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
             if (y >= 38 && y <= 66 && x >= 12 && x <= 448) {
                 const int tab = std::min(2, (x - 12) / 145);
                 if (tab >= 0 && tab <= 2) {
@@ -3535,8 +3570,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         } else if (window == g_dock) {
             g_dockButtonHeld = false;
             KillTimer(g_dock, kDockLongPressTimerId);
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
+            const int x = UnscalePx(GET_X_LPARAM(lParam));
+            const int y = UnscalePx(GET_Y_LPARAM(lParam));
             if (g_dockDragging) {
                 FinishDockDrag(x);
             } else if (g_dockPressedIndex >= 0 &&
@@ -3567,7 +3602,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         if (window == g_dock) {
             CloseDockPopup();
-            g_dockHoverX = GET_X_LPARAM(lParam);
+            g_dockHoverX = UnscalePx(GET_X_LPARAM(lParam));
             Render(g_dock, WindowKind::Dock);
         }
         ShowContextMenu(window);
@@ -3639,6 +3674,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 POINT cursor{};
                 GetCursorPos(&cursor);
                 ScreenToClient(g_dock, &cursor);
+                cursor.x = UnscalePx(cursor.x);
+                cursor.y = UnscalePx(cursor.y);
                 UpdateDockDragPosition(cursor.x, cursor.y);
                 FinishDockDrag(cursor.x);
                 ResetDockDragState();
@@ -3679,6 +3716,15 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const UINT systemDpi = GetDpiForSystem();
+    g_uiDpi = systemDpi ? systemDpi : 96;
+    g_uiScale = static_cast<REAL>(g_uiDpi) / 96.0f;
+    // 调试用：MACISLAND_UI_SCALE 可强制缩放倍数，方便在 100% 的屏幕上验证高 DPI 布局
+    wchar_t scaleOverride[32]{};
+    if (GetEnvironmentVariableW(L"MACISLAND_UI_SCALE", scaleOverride, 32) > 0) {
+        const double value = _wtof(scaleOverride);
+        if (value >= 0.5 && value <= 4.0) g_uiScale = static_cast<REAL>(value);
+    }
     LoadSettings();
     LoadDockItems();
 
