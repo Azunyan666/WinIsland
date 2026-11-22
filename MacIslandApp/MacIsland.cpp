@@ -260,7 +260,7 @@ void OpenDockStackPopup();
 void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, REAL radius);
 void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,
               REAL height, REAL size, Color color, StringAlignment alignment,
-              bool bold = false);
+              bool bold = false, bool wrap = false);
 void StartIslandMorph(bool expand);
 void UpdateWindowPosition(HWND window, WindowKind kind);
 
@@ -829,17 +829,26 @@ void DrawPillButton(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
              Color(238, 246, 250, 255), StringAlignmentCenter);
 }
 
-// Dock 悬停气泡：应用图标和右侧固定项共用同一个画法（原来有两份一模一样的代码）
+// Dock 悬停气泡：应用图标和右侧固定项共用同一个画法（原来有两份一模一样的代码）。
+// 宽度按文字实测宽度自适应，长应用名不会再被折成两行压到图标上。
 void DrawDockTooltip(Graphics& graphics, REAL centerX, const std::wstring& text) {
-    constexpr REAL tooltipWidth = 78.0f;
-    constexpr REAL tooltipHeight = 20.0f;
+    constexpr REAL tooltipHeight = 22.0f;
+    FontFamily family(L"Segoe UI");
+    Font font(&family, ui::TextSmall, FontStyleRegular, UnitPixel);
+    StringFormat measureFormat;
+    measureFormat.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    RectF measured;
+    graphics.MeasureString(text.c_str(), static_cast<INT>(text.size()), &font,
+                           RectF(0.0f, 0.0f, 1000.0f, tooltipHeight), &measureFormat, &measured);
+    const REAL tooltipWidth = std::clamp(measured.Width + 26.0f, 78.0f, 260.0f);
+
     GraphicsPath pill;
     AddRoundRect(pill, centerX - tooltipWidth / 2.0f, 0.0f,
-                 tooltipWidth, tooltipHeight, ui::RadiusChip);
+                 tooltipWidth, tooltipHeight, tooltipHeight / 2.0f);
     SolidBrush fill(Color(198, 20, 24, 32));
     graphics.FillPath(&fill, &pill);
-    DrawText(graphics, text, centerX - tooltipWidth / 2.0f + 6.0f, 0.0f,
-             tooltipWidth - 12.0f, tooltipHeight, ui::TextSmall, ui::TextPrimary(),
+    DrawText(graphics, text, centerX - tooltipWidth / 2.0f + 8.0f, 0.0f,
+             tooltipWidth - 16.0f, tooltipHeight, ui::TextSmall, ui::TextPrimary(),
              StringAlignmentCenter);
 }
 
@@ -1470,7 +1479,7 @@ void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, R
 
 void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,
               REAL height, REAL size, Color color, StringAlignment alignment,
-              bool bold) {
+              bool bold, bool wrap) {
     FontFamily family(L"Segoe UI");
     Font font(&family, size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
     SolidBrush brush(color);
@@ -1478,6 +1487,8 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
     format.SetAlignment(alignment);
     format.SetLineAlignment(StringAlignmentCenter);
     format.SetTrimming(StringTrimmingEllipsisCharacter);
+    // 默认单行：不关换行的话，长标题（如超长歌名、长应用名）会折成第二行并压出边框。
+    if (!wrap) format.SetFormatFlags(StringFormatFlagsNoWrap);
     RectF bounds(x, y, width, height);
     graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, bounds, &format, &brush);
 }
@@ -2627,7 +2638,8 @@ void Render(HWND window, WindowKind kind) {
             DrawText(graphics, L"剪贴板（仅本机临时显示）", 25, 173, 300, 16, 10.5f,
                      Color(148, 255, 255, 255), StringAlignmentNear);
             DrawText(graphics, g_clipboardText.empty() ? L"剪贴板为空" : g_clipboardText,
-                     25, 191, 298, 40, 12.5f, Color(238, 242, 246, 252), StringAlignmentNear);
+                     25, 191, 298, 40, 12.5f, Color(238, 242, 246, 252), StringAlignmentNear,
+                     false, true);
             DrawPillButton(graphics, 330.0f, 234.0f, 105.0f, 26.0f, L"复制当前内容");
         } else {
             GraphicsPath card;
