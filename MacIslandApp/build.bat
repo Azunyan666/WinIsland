@@ -6,6 +6,6 @@ pushd "%~dp0"
 set TMP=%~dp0.tmp
 set TEMP=%~dp0.tmp
 if not exist "%TMP%" mkdir "%TMP%"
-cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"MacIsland.obj" /Fe"MacIsland.exe" "MacIsland.cpp" /link /SUBSYSTEM:WINDOWS
+cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe"MacIsland.exe" "MacIsland.cpp" "weather.cpp" /link /SUBSYSTEM:WINDOWS
 echo EXITCODE=%ERRORLEVEL%
 popd
