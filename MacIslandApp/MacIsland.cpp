@@ -200,6 +200,9 @@ POINT g_dockPressPoint{};
 int g_dockDragX = -1;
 int g_dockDragY = -1;
 bool g_dockDragging = false;
+// 自己记左键是否按住：这套环境里 GetAsyncKeyState(VK_LBUTTON) 恒为 0，
+// 长按判定和拖动轮询只能靠 DOWN/UP 消息推断。
+bool g_dockButtonHeld = false;
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
@@ -3071,6 +3074,7 @@ void ResetDockDragState() {
     g_dockDragSource = -1;
     g_dockDragTarget = -1;
     g_dockDragging = false;
+    g_dockButtonHeld = false;
     if (GetCapture() == g_dock) ReleaseCapture();
 }
 
@@ -3186,7 +3190,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             GetCursorPos(&cursor);
             ScreenToClient(g_dock, &cursor);
             UpdateDockDragPosition(cursor.x, cursor.y);
-            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            if (!g_dockButtonHeld) {
                 const int dropX = cursor.x;
                 KillTimer(g_dock, kDockDragPollTimerId);
                 FinishDockDrag(dropX);
@@ -3197,8 +3201,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         if (window == g_dock && wParam == kDockLongPressTimerId) {
             KillTimer(g_dock, kDockLongPressTimerId);
-            if (g_dockPressedIndex >= 0 &&
-                (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            const bool stillDown = g_dockButtonHeld;
+            if (g_dockPressedIndex >= 0 && stillDown) {
                 POINT cursor{};
                 GetCursorPos(&cursor);
                 ScreenToClient(g_dock, &cursor);
@@ -3290,6 +3294,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
             g_dockPressedIndex = y >= 20 && y <= kDockH - 3 ? DockEntryAtX(x) : -1;
+            g_dockButtonHeld = true;
             g_dockPressPoint = POINT{ x, y };
             g_dockDragging = false;
             g_dockDragSource = -1;
@@ -3334,6 +3339,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 ShellExecuteW(window, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
         } else if (window == g_dock) {
+            g_dockButtonHeld = false;
             KillTimer(g_dock, kDockLongPressTimerId);
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
@@ -3347,7 +3353,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             ResetDockDragState();
             Render(g_dock, WindowKind::Dock);
-            // 刚合并出的文件夹：拖拽状态已复位，可以安全地弹命名框
             if (g_pendingFolderRename >= 0 &&
                 g_pendingFolderRename < static_cast<int>(g_dockItems.size())) {
                 const int index = g_pendingFolderRename;
@@ -3436,7 +3441,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_CAPTURECHANGED:
         if (window == g_dock) {
-            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 && g_dockDragging) {
+            if (!g_dockButtonHeld && g_dockDragging) {
                 POINT cursor{};
                 GetCursorPos(&cursor);
                 ScreenToClient(g_dock, &cursor);
@@ -3444,7 +3449,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 FinishDockDrag(cursor.x);
                 ResetDockDragState();
                 Render(g_dock, WindowKind::Dock);
-            } else if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            } else if (!g_dockButtonHeld) {
                 ResetDockDragState();
             }
         }
