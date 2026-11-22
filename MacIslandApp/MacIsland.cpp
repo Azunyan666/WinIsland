@@ -2568,89 +2568,8 @@ void RenderDockPopup(HWND window) {
     canvas.UnlockBits(&data);
 }
 
-void Render(HWND window, WindowKind kind) {
-    if (!window) return;
-    if (kind == WindowKind::DockPopup) {
-        RenderDockPopup(window);
-        return;
-    }
-
-    int width = kCollapsedW;
-    int height = kCollapsedH;
-    if (kind == WindowKind::Island) {
-        const REAL progress = IslandMorphProgress();
-        width = static_cast<int>(std::lround(kCollapsedW +
-            (kExpandedW - kCollapsedW) * progress));
-        height = static_cast<int>(std::lround(kCollapsedH +
-            (kExpandedH - kCollapsedH) * progress));
-    } else if (kind == WindowKind::MenuBar) {
-        width = static_cast<int>(std::lround(GetSystemMetrics(SM_CXSCREEN) / g_uiScale));
-        height = kMenuBarH;
-    } else {
-        width = DockWidth();
-        height = kDockH;
-    }
-    const int physicalWidth = ScalePx(width);
-    const int physicalHeight = ScalePx(height);
-    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
-    Graphics graphics(&canvas);
-    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-    // Layered windows use alpha blending; ClearType would add colored subpixel fringes.
-    // Keep text at its native pixel size throughout the Morph animation.
-    graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    graphics.Clear(Color(0, 0, 0, 0));
-    // 缩放后所有布局代码仍按 96dpi 的逻辑坐标书写
-    if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
-
-    GraphicsPath capsule;
-    REAL islandCapsuleX = 0.0f;
-    REAL islandCapsuleWidth = 0.0f;
-    if (kind == WindowKind::Island) {
-        const REAL progress = IslandMorphProgress();
-        // 收起态让胶囊占满窗口宽度、圆角等于高度的一半，读数才像"胶囊"而不是"细条"
-        const REAL collapsedWidth = static_cast<REAL>(kCollapsedW);
-        const REAL expandedWidth = static_cast<REAL>(kExpandedW - 16);
-        const REAL collapsedRadius = static_cast<REAL>(kCollapsedH) / 2.0f;
-        islandCapsuleX = 0.0f + (8.0f - 0.0f) * progress;
-        islandCapsuleWidth = collapsedWidth + (expandedWidth - collapsedWidth) * progress;
-        const REAL radius = collapsedRadius + (24.0f - collapsedRadius) * progress;
-        AddRoundRect(capsule, islandCapsuleX, 0.0f, islandCapsuleWidth,
-                     static_cast<REAL>(height), radius);
-    } else if (kind == WindowKind::Dock) {
-        AddRoundRect(capsule, 7.0f, static_cast<REAL>(kDockBackgroundY),
-                     static_cast<REAL>(width - 14), static_cast<REAL>(kDockBackgroundH), 22.0f);
-    } else {
-        capsule.AddRectangle(RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)));
-    }
-    if (kind == WindowKind::Island) {
-        // 深色玻璃：顶部略亮、底部收暗，用渐变 + 顶部内高光代替 1px 描边，去掉"白线"感
-        LinearGradientBrush notch(
-            RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)),
-            Color(248, 18, 20, 28), Color(248, 7, 8, 12), LinearGradientModeVertical);
-        graphics.FillPath(&notch, &capsule);
-        Pen topLight(Color(30, 255, 255, 255), 1.0f);
-        graphics.DrawLine(&topLight, islandCapsuleX + 22.0f, 1.0f,
-                          islandCapsuleX + islandCapsuleWidth - 22.0f, 1.0f);
-    } else {
-        const BYTE backgroundAlpha = kind == WindowKind::MenuBar
-            ? static_cast<BYTE>(std::min(190, GlassOpacity() + 24))
-            : GlassOpacity();
-        SolidBrush liquidGlass(ui::Glass(backgroundAlpha));
-        graphics.FillPath(&liquidGlass, &capsule);
-
-        if (kind == WindowKind::MenuBar) {
-            // 顶部栏贴屏幕上缘，不需要描边；只在下沿加一根极淡的发丝线分界
-            Pen hairline(Color(30, 10, 12, 18), 1.0f);
-            graphics.DrawLine(&hairline, 0.0f, static_cast<REAL>(height) - 1.0f,
-                              static_cast<REAL>(width), static_cast<REAL>(height) - 1.0f);
-        } else {
-            Pen border(Color(76, 255, 255, 255), 1.0f);
-            graphics.DrawPath(&border, &capsule);
-        }
-    }
-
-    if (kind == WindowKind::MenuBar) {
+// 顶部栏内容：只负责绘制，画布与胶囊路径由 Render 提供
+void RenderMenuBarContent(Graphics& graphics, int width, int height) {
         DrawWindowsLogo(graphics, 15.0f, 9.0f, 16.0f, Color(238, 36, 126, 245));
         static constexpr wchar_t* labels[] = {
             L"文件", L"编辑", L"查看", L"前往", L"窗口", L"帮助"
@@ -2674,7 +2593,10 @@ void Render(HWND window, WindowKind kind) {
         if (width < 1200) status = CurrentTime();
         DrawText(graphics, status, static_cast<REAL>(width) - 476.0f, 1.0f, 460.0f, 30.0f,
                  ui::TextBody, ui::TextSecondary(), StringAlignmentFar);
-    } else if (kind == WindowKind::Dock) {
+}
+
+// Dock 内容
+void RenderDockContent(Graphics& graphics, int width, int height) {
         const REAL separatorX = static_cast<REAL>(DockLeftSectionWidth());
         Pen separator(Color(92, 255, 255, 255), 1.0f);
         graphics.DrawLine(&separator, separatorX, 42.0f,
@@ -2796,7 +2718,11 @@ void Render(HWND window, WindowKind kind) {
             Pen insertMark(Color(220, 159, 220, 255), 3.0f);
             graphics.DrawLine(&insertMark, slotCenter, 34.0f, slotCenter, 86.0f);
         }
-    } else if ((!g_expanded && !g_islandAnimating) || IslandMorphProgress() < 0.08f) {
+}
+
+// 灵动岛内容：收起态 / 展开态，以及 Morph 期间的错峰合成
+void RenderIslandContent(Graphics& graphics, int width, int height, const GraphicsPath& capsule) {
+    if ((!g_expanded && !g_islandAnimating) || IslandMorphProgress() < 0.08f) {
         // 收起态只留 Wi-Fi 上下行：箭头固定在单元格左端，数值右对齐在等宽单元格里，
         // 速率位数变化时整行不会左右抖动；未连接 Wi-Fi 时退化为单行居中提示。
         if (!g_hasWifiAdapter) {
@@ -2975,6 +2901,97 @@ void Render(HWND window, WindowKind kind) {
                                    static_cast<REAL>(height), UnitPixel, &attributes);
             }
         }
+    }
+}
+
+void Render(HWND window, WindowKind kind) {
+    if (!window) return;
+    if (kind == WindowKind::DockPopup) {
+        RenderDockPopup(window);
+        return;
+    }
+
+    int width = kCollapsedW;
+    int height = kCollapsedH;
+    if (kind == WindowKind::Island) {
+        const REAL progress = IslandMorphProgress();
+        width = static_cast<int>(std::lround(kCollapsedW +
+            (kExpandedW - kCollapsedW) * progress));
+        height = static_cast<int>(std::lround(kCollapsedH +
+            (kExpandedH - kCollapsedH) * progress));
+    } else if (kind == WindowKind::MenuBar) {
+        width = static_cast<int>(std::lround(GetSystemMetrics(SM_CXSCREEN) / g_uiScale));
+        height = kMenuBarH;
+    } else {
+        width = DockWidth();
+        height = kDockH;
+    }
+    const int physicalWidth = ScalePx(width);
+    const int physicalHeight = ScalePx(height);
+    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
+    Graphics graphics(&canvas);
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    // Layered windows use alpha blending; ClearType would add colored subpixel fringes.
+    // Keep text at its native pixel size throughout the Morph animation.
+    graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    graphics.Clear(Color(0, 0, 0, 0));
+    // 缩放后所有布局代码仍按 96dpi 的逻辑坐标书写
+    if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
+
+    GraphicsPath capsule;
+    REAL islandCapsuleX = 0.0f;
+    REAL islandCapsuleWidth = 0.0f;
+    if (kind == WindowKind::Island) {
+        const REAL progress = IslandMorphProgress();
+        // 收起态让胶囊占满窗口宽度、圆角等于高度的一半，读数才像"胶囊"而不是"细条"
+        const REAL collapsedWidth = static_cast<REAL>(kCollapsedW);
+        const REAL expandedWidth = static_cast<REAL>(kExpandedW - 16);
+        const REAL collapsedRadius = static_cast<REAL>(kCollapsedH) / 2.0f;
+        islandCapsuleX = 0.0f + (8.0f - 0.0f) * progress;
+        islandCapsuleWidth = collapsedWidth + (expandedWidth - collapsedWidth) * progress;
+        const REAL radius = collapsedRadius + (24.0f - collapsedRadius) * progress;
+        AddRoundRect(capsule, islandCapsuleX, 0.0f, islandCapsuleWidth,
+                     static_cast<REAL>(height), radius);
+    } else if (kind == WindowKind::Dock) {
+        AddRoundRect(capsule, 7.0f, static_cast<REAL>(kDockBackgroundY),
+                     static_cast<REAL>(width - 14), static_cast<REAL>(kDockBackgroundH), 22.0f);
+    } else {
+        capsule.AddRectangle(RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)));
+    }
+    if (kind == WindowKind::Island) {
+        // 深色玻璃：顶部略亮、底部收暗，用渐变 + 顶部内高光代替 1px 描边，去掉"白线"感
+        LinearGradientBrush notch(
+            RectF(0.0f, 0.0f, static_cast<REAL>(width), static_cast<REAL>(height)),
+            Color(248, 18, 20, 28), Color(248, 7, 8, 12), LinearGradientModeVertical);
+        graphics.FillPath(&notch, &capsule);
+        Pen topLight(Color(30, 255, 255, 255), 1.0f);
+        graphics.DrawLine(&topLight, islandCapsuleX + 22.0f, 1.0f,
+                          islandCapsuleX + islandCapsuleWidth - 22.0f, 1.0f);
+    } else {
+        const BYTE backgroundAlpha = kind == WindowKind::MenuBar
+            ? static_cast<BYTE>(std::min(190, GlassOpacity() + 24))
+            : GlassOpacity();
+        SolidBrush liquidGlass(ui::Glass(backgroundAlpha));
+        graphics.FillPath(&liquidGlass, &capsule);
+
+        if (kind == WindowKind::MenuBar) {
+            // 顶部栏贴屏幕上缘，不需要描边；只在下沿加一根极淡的发丝线分界
+            Pen hairline(Color(30, 10, 12, 18), 1.0f);
+            graphics.DrawLine(&hairline, 0.0f, static_cast<REAL>(height) - 1.0f,
+                              static_cast<REAL>(width), static_cast<REAL>(height) - 1.0f);
+        } else {
+            Pen border(Color(76, 255, 255, 255), 1.0f);
+            graphics.DrawPath(&border, &capsule);
+        }
+    }
+
+    if (kind == WindowKind::MenuBar) {
+        RenderMenuBarContent(graphics, width, height);
+    } else if (kind == WindowKind::Dock) {
+        RenderDockContent(graphics, width, height);
+    } else {
+        RenderIslandContent(graphics, width, height, capsule);
     }
 
     BitmapData data{};
