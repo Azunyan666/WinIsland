@@ -274,6 +274,7 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
 void StartIslandMorph(bool expand);
 void UpdateWindowPosition(HWND window, WindowKind kind);
 std::wstring PromptFolderName(HWND owner, const std::wstring& current);
+void ShowHelpWindow(HWND owner);
 
 // 根据屏幕分辨率估算额外的界面缩放系数。
 // 注意：返回的是"在系统 DPI 之外再乘多少"，所以这里比较的是逻辑分辨率
@@ -1290,13 +1291,9 @@ void HandleMenuBarCommand(UINT command) {
         UpdateWindowPosition(g_dock, WindowKind::Dock);
         Render(g_dock, WindowKind::Dock);
         break;
-    case kBarHelp: {
-        const std::wstring settings = SettingsFile();
-        const size_t separator = settings.find_last_of(L"\\/");
-        const std::wstring readme = settings.substr(0, separator + 1) + L"README.md";
-        ShellExecuteW(g_menuBar, L"open", readme.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    case kBarHelp:
+        ShowHelpWindow(g_menuBar);
         break;
-    }
     case kBarAbout:
         MessageBoxW(g_menuBar,
             L"MacIsland\nWindows 桌面风格组件\n\n使用右键菜单调整外观和 Dock。",
@@ -2639,6 +2636,199 @@ LRESULT CALLBACK TextInputProc(HWND window, UINT message, WPARAM wParam, LPARAM 
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
+// ---- 内置使用说明查看器 ----
+LRESULT CALLBACK HelpWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDCANCEL || LOWORD(wParam) == IDOK) {
+            DestroyWindow(window);
+            return 0;
+        }
+        break;
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE) {
+            DestroyWindow(window);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(window);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// 直接用 ShellExecute 打开 README.md 依赖系统的 .md 文件关联，
+// 没装 Markdown 阅读器时（或关联被破坏时）会静默失败，所以改成自己读文件显示。
+bool ReadTextFile(const std::wstring& path, std::string& output) {
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return false;
+    fseek(file, 0, SEEK_END);
+    const long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    if (size <= 0) {
+        fclose(file);
+        return false;
+    }
+    output.resize(static_cast<size_t>(size));
+    const size_t read = fread(output.data(), 1, output.size(), file);
+    fclose(file);
+    output.resize(read);
+    return true;
+}
+
+// 把 UTF-8 的 Markdown 转成纯文本：去掉常见的 Markdown 标记，保留可读结构
+std::wstring MarkdownToPlainText(const std::string& utf8) {
+    // 先按 UTF-8 解成宽字符
+    std::wstring text;
+    if (!utf8.empty()) {
+        const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                                               static_cast<int>(utf8.size()), nullptr, 0);
+        if (length > 0) {
+            text.resize(static_cast<size_t>(length));
+            MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                                static_cast<int>(utf8.size()), text.data(), length);
+        }
+    }
+    // 统一换行
+    std::wstring normalized;
+    normalized.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') continue;
+            normalized.push_back(L'\n');
+        } else {
+            normalized.push_back(text[i]);
+        }
+    }
+
+    std::wstring result;
+    size_t position = 0;
+    while (position <= normalized.size()) {
+        const size_t lineEnd = normalized.find(L'\n', position);
+        std::wstring line = normalized.substr(
+            position, lineEnd == std::wstring::npos ? std::wstring::npos : lineEnd - position);
+        position = lineEnd == std::wstring::npos ? normalized.size() + 1 : lineEnd + 1;
+
+        // 标题：去掉 # 标记，标题行上下各留一个空行
+        size_t hashes = 0;
+        while (hashes < line.size() && line[hashes] == L'#') ++hashes;
+        if (hashes > 0 && hashes < line.size() && line[hashes] == L' ') {
+            std::wstring title = line.substr(hashes + 1);
+            if (!result.empty()) result += L"\n";
+            result += title;
+            result += L"\n";
+            continue;
+        }
+        // 列表项：保留 "· " 前缀
+        bool bullet = false;
+        if (line.size() >= 2 && (line[0] == L'-' || line[0] == L'*') && line[1] == L' ') {
+            line = line.substr(2);
+            bullet = true;
+        }
+        // 去掉行内代码反引号和粗体星号
+        std::wstring cleaned;
+        for (const wchar_t ch : line) {
+            if (ch == L'`') continue;
+            if (ch == L'*') continue;
+            cleaned.push_back(ch);
+        }
+        if (bullet) result += L"  · ";
+        result += cleaned;
+        result += L"\n";
+    }
+    return result;
+}
+
+std::wstring ReadmePath() {
+    const std::wstring settings = SettingsFile();
+    if (settings.empty()) return L"";
+    const size_t separator = settings.find_last_of(L"\\/");
+    if (separator == std::wstring::npos) return L"";
+    return settings.substr(0, separator + 1) + L"README.md";
+}
+
+// 用只读多行编辑框显示说明：可选中复制，自带滚动条
+void ShowHelpWindow(HWND owner) {
+    const std::wstring path = ReadmePath();
+    std::string raw;
+    std::wstring body;
+    if (!path.empty() && ReadTextFile(path, raw)) {
+        body = MarkdownToPlainText(raw);
+    }
+    if (body.empty()) {
+        body = L"未找到使用说明文件：\n" + path +
+               L"\n\n请确认 README.md 与 MacIsland.exe 在同一目录。";
+    }
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    static bool classReady = false;
+    static WNDPROC helpProc = nullptr;
+    (void)helpProc;
+    if (!classReady) {
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = HelpWindowProc;
+        windowClass.hInstance = instance;
+        windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        windowClass.lpszClassName = L"MacIslandHelp";
+        classReady = RegisterClassExW(&windowClass) != 0;
+        if (!classReady) return;
+    }
+
+    const int width = ScalePx(720);
+    const int height = ScalePx(620);
+    HMONITOR monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{ sizeof(info) };
+    GetMonitorInfoW(monitor, &info);
+    const int x = info.rcWork.left + ((info.rcWork.right - info.rcWork.left) - width) / 2;
+    const int y = info.rcWork.top + ((info.rcWork.bottom - info.rcWork.top) - height) / 2;
+
+    HWND window = CreateWindowExW(WS_EX_TOPMOST, L"MacIslandHelp", L"MacIsland 使用说明",
+                                  WS_OVERLAPPEDWINDOW, x, y, width, height,
+                                  owner, nullptr, instance, nullptr);
+    if (!window) return;
+
+    // 编辑框要求 CRLF 换行，单独的 \n 会被当成普通字符，整篇挤成一段
+    std::wstring bodyForEdit;
+    bodyForEdit.reserve(body.size() + body.size() / 8);
+    for (const wchar_t ch : body) {
+        if (ch == L'\n') bodyForEdit += L"\r\n";
+        else bodyForEdit.push_back(ch);
+    }
+    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", bodyForEdit.c_str(),
+                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
+                                ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                                ScalePx(12), ScalePx(12), width - ScalePx(36),
+                                height - ScalePx(76), window, nullptr, instance, nullptr);
+    HWND closeButton = CreateWindowExW(0, L"BUTTON", L"关闭",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                       width - ScalePx(120), height - ScalePx(54),
+                                       ScalePx(92), ScalePx(30), window, nullptr, instance, nullptr);
+    // 编辑框用等宽字体，Markdown 去掉标记后对齐更稳
+    const HFONT font = CreateFontW(-ScalePx(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                   CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Microsoft YaHei UI");
+    if (font && edit) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    if (font && closeButton) {
+        SendMessageW(closeButton, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+    ShowWindow(window, SW_SHOW);
+    SetForegroundWindow(window);
+    SetFocus(edit);
+}
+
+// 从命令行参数或环境变量强制打开说明窗口，用于在 .md 无关联的机器上验证查看器
+bool HelpRequested(int argc, wchar_t** argv) {
+    wchar_t env[8]{};
+    if (GetEnvironmentVariableW(L"MACISLAND_SHOW_HELP", env, 8) > 0) return true;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--help") == 0 || _wcsicmp(argv[i], L"/help") == 0) return true;
+    }
+    return false;
+}
+
 std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     static bool classReady = false;
@@ -3378,7 +3568,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 }
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
+    int argumentCount = 0;
+    wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const UINT systemDpi = GetDpiForSystem();
     g_uiDpi = systemDpi ? systemDpi : 96;
@@ -3460,6 +3652,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     Render(g_menuBar, WindowKind::MenuBar);
     Render(g_dock, WindowKind::Dock);
     Render(g_window, WindowKind::Island);
+
+    if (arguments && HelpRequested(argumentCount, arguments)) {
+        ShowHelpWindow(g_menuBar);
+    }
+    if (arguments) LocalFree(arguments);
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
