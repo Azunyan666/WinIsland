@@ -207,7 +207,8 @@ bool g_dockButtonHeld = false;
 bool g_popupDragging = false;
 int g_popupDragSource = -1;
 int g_popupDragTarget = -1;
-POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素）
+POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素），拖动时跟随鼠标
+POINT g_popupDragOrigin{};     // 按下时的起点，用于判定"是否构成拖拽"
 bool g_popupDragOutside = false;  // 拖到弹层之外（用于拖回 Dock）
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
@@ -1719,6 +1720,7 @@ void ResetPopupDragState() {
     g_popupDragSource = -1;
     g_popupDragTarget = -1;
     g_popupDragOutside = false;
+    g_popupDragOrigin = POINT{};
 }
 
 // 把弹层里的拖拽结果写回 g_dockItems 里对应的文件夹
@@ -3201,7 +3203,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (window == g_dockPopup) {
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
-            // 拖拽进行中：更新目标格与"是否拖出弹层"
+            // 已按下但还没进入拖拽：用真实光标位移判断是否该开始拖。
+            // 不依赖 capture 是否可靠——lParam 在快速拖动时可能滞后甚至不更新。
+            if (g_popupDragSource >= 0 && g_dockButtonHeld && !g_popupDragging) {
+                POINT screen{};
+                if (GetCursorPos(&screen)) {
+                    POINT origin{ g_popupDragOrigin.x, g_popupDragOrigin.y };
+                    ClientToScreen(g_dockPopup, &origin);
+                    if (std::abs(screen.x - origin.x) > 4 || std::abs(screen.y - origin.y) > 4) {
+                        g_popupDragging = true;
+                        SetCapture(g_dockPopup);
+                        g_dockPopupHoverIndex = -1;
+                    }
+                }
+            }
             if (g_popupDragSource >= 0 && g_dockButtonHeld) {
                 const int movedX = std::abs(x - g_popupDragPoint.x);
                 const int movedY = std::abs(y - g_popupDragPoint.y);
@@ -3423,6 +3438,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                     g_popupDragSource = index;
                     g_popupDragTarget = index;
                     g_popupDragPoint = POINT{ x, y };
+                    g_popupDragOrigin = POINT{ x, y };
                     g_popupDragging = false;
                     g_popupDragOutside = false;
                     g_dockButtonHeld = true;
@@ -3455,7 +3471,21 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
             g_dockButtonHeld = false;
-            if (ReleaseCapture() == FALSE) { /* 未捕获也无妨 */ }
+            // 兜底：如果中途的 WM_MOUSEMOVE 被吞掉（弹层是 NOACTIVATE 浮层时可能发生），
+            // 这里用真实光标位移再判断一次是否构成拖拽，避免整次拖动被当成单击。
+            if (!g_popupDragging && g_popupDragSource >= 0) {
+                POINT screen{};
+                if (GetCursorPos(&screen)) {
+                    POINT origin{ g_popupDragOrigin.x, g_popupDragOrigin.y };
+                    ClientToScreen(g_dockPopup, &origin);
+                    if (std::abs(screen.x - origin.x) > 4 || std::abs(screen.y - origin.y) > 4) {
+                        g_popupDragging = true;
+                    }
+                }
+            }
+            // 注意：ReleaseCapture() 会同步触发 WM_CAPTURECHANGED。
+            // 必须在处理完拖拽结果之后再释放，否则那里会抢先清空拖拽状态，
+            // 导致下面的重排/拖出逻辑看到"没有在拖拽"而退化成普通点击。
             if (g_popupDragging && g_popupDragSource >= 0) {
                 const int source = g_popupDragSource;
                 int target = g_popupDragTarget;
@@ -3477,9 +3507,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 } else {
                     if (g_dockPopup) RenderDockPopup(g_dockPopup);
                 }
+                if (GetCapture() == g_dockPopup) ReleaseCapture();
                 return 0;
             }
             ResetPopupDragState();
+            if (GetCapture() == g_dockPopup) ReleaseCapture();
             HandleDockPopupClick(x, y);
         } else if (window == g_menuBar) {
             const int item = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
@@ -3610,7 +3642,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_CAPTURECHANGED:
         if (window == g_dockPopup) {
-            // 弹层的拖拽靠捕获维持，捕获丢了就当作松手处理掉拖拽状态
+            // 捕获丢失只在"非正常松手"时才需要收尾（例如焦点被别的窗口抢走）。
+            // 正常的 WM_LBUTTONUP 会先处理完重排/拖出再 ReleaseCapture，
+            // 那时拖拽状态已经复位，这里什么都不做，避免重复提交。
             if (g_popupDragging && g_popupDragSource >= 0) {
                 const int source = g_popupDragSource;
                 bool outside = g_popupDragOutside;
