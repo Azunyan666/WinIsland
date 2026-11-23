@@ -3203,39 +3203,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (window == g_dockPopup) {
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
-            // 已按下但还没进入拖拽：用真实光标位移判断是否该开始拖。
-            // 不依赖 capture 是否可靠——lParam 在快速拖动时可能滞后甚至不更新。
-            if (g_popupDragSource >= 0 && g_dockButtonHeld && !g_popupDragging) {
-                POINT screen{};
-                if (GetCursorPos(&screen)) {
-                    POINT origin{ g_popupDragOrigin.x, g_popupDragOrigin.y };
-                    ClientToScreen(g_dockPopup, &origin);
-                    if (std::abs(screen.x - origin.x) > 4 || std::abs(screen.y - origin.y) > 4) {
-                        g_popupDragging = true;
-                        SetCapture(g_dockPopup);
-                        g_dockPopupHoverIndex = -1;
-                    }
-                }
-            }
-            if (g_popupDragSource >= 0 && g_dockButtonHeld) {
-                const int movedX = std::abs(x - g_popupDragPoint.x);
-                const int movedY = std::abs(y - g_popupDragPoint.y);
-                if (!g_popupDragging && (movedX > 4 || movedY > 4)) {
-                    g_popupDragging = true;
-                    // 捕获鼠标，保证拖出弹层后仍能收到后续的移动和松开消息
-                    SetCapture(g_dockPopup);
-                    g_dockPopupHoverIndex = -1;
-                }
-                if (g_popupDragging) {
-                    g_popupDragPoint = POINT{ x, y };
-                    const int target = DockPopupEntryAt(x, y);
-                    g_popupDragTarget = target;
-                    // 鼠标离开弹层客户区（拖到 Dock 或桌面）就标记为"拖出"
-                    RECT client{};
-                    GetClientRect(g_dockPopup, &client);
-                    g_popupDragOutside = !PtInRect(&client, POINT{ ScalePx(x), ScalePx(y) });
-                    RenderDockPopup(g_dockPopup);
-                }
+            // 拖拽状态完全由 kDockPopupPollTimerId 的光标轮询驱动，
+            // 这里只处理鼠标悬停高亮（拖拽中不吃掉消息，避免依赖消息到达顺序）。
+            if (g_popupDragSource >= 0) {
                 TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
                 TrackMouseEvent(&tracking);
                 return 0;
@@ -3306,9 +3276,48 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_TIMER:
         if (window == g_dock && wParam == kDockPopupPollTimerId && g_dockPopup) {
-            // 拖拽期间（含"已按下但还没移动"的阶段）不要让弹层自动关闭：
-            // 否则鼠标一离开弹层，弹层会在进入拖拽状态之前就被关掉。
-            if (g_popupDragging || (g_popupDragSource >= 0 && g_dockButtonHeld)) return 0;
+            // 弹层是 WS_EX_NOACTIVATE 浮层，鼠标捕获不可靠：这里用光标轮询驱动拖拽，
+            // 完全不依赖 WM_MOUSEMOVE / WM_LBUTTONUP 能否送达。
+            if (g_popupDragSource >= 0) {
+                POINT cursor{};
+                if (GetCursorPos(&cursor)) {
+                    RECT popupRect{};
+                    GetWindowRect(g_dockPopup, &popupRect);
+                    POINT client = cursor;
+                    ScreenToClient(g_dockPopup, &client);
+                    const int localX = UnscalePx(client.x);
+                    const int localY = UnscalePx(client.y);
+
+                    if (!g_popupDragging) {
+                        if (std::abs(cursor.x - g_popupDragOrigin.x) > 4 ||
+                            std::abs(cursor.y - g_popupDragOrigin.y) > 4) {
+                            g_popupDragging = true;
+                            g_dockPopupHoverIndex = -1;
+                        }
+                    }
+                    if (g_popupDragging) {
+                        g_popupDragPoint = POINT{ localX, localY };
+                        g_popupDragTarget = DockPopupEntryAt(localX, localY);
+                        g_popupDragOutside = !PtInRect(&popupRect, cursor);
+                        RenderDockPopup(g_dockPopup);
+                        // 左键已经松开就收尾
+                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                            const int source = g_popupDragSource;
+                            const int target = g_popupDragTarget;
+                            const bool outside = g_popupDragOutside;
+                            ResetPopupDragState();
+                            if (outside) {
+                                CommitPopupDragOut(source);
+                            } else if (target >= 0 && target != source) {
+                                CommitPopupReorder(source, target);
+                            } else if (g_dockPopup) {
+                                RenderDockPopup(g_dockPopup);
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
             POINT cursor{};
             RECT popupRect{};
             RECT dockRect{};
@@ -3438,7 +3447,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                     g_popupDragSource = index;
                     g_popupDragTarget = index;
                     g_popupDragPoint = POINT{ x, y };
-                    g_popupDragOrigin = POINT{ x, y };
+                    // 记录按下时的屏幕坐标：拖拽判定全程使用屏幕坐标，避免 DPI 换算误差
+                    POINT origin{ x, y };
+                    ClientToScreen(g_dockPopup, &origin);
+                    g_popupDragOrigin = origin;
                     g_popupDragging = false;
                     g_popupDragOutside = false;
                     g_dockButtonHeld = true;
@@ -3471,47 +3483,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
             g_dockButtonHeld = false;
-            // 兜底：如果中途的 WM_MOUSEMOVE 被吞掉（弹层是 NOACTIVATE 浮层时可能发生），
-            // 这里用真实光标位移再判断一次是否构成拖拽，避免整次拖动被当成单击。
-            if (!g_popupDragging && g_popupDragSource >= 0) {
-                POINT screen{};
-                if (GetCursorPos(&screen)) {
-                    POINT origin{ g_popupDragOrigin.x, g_popupDragOrigin.y };
-                    ClientToScreen(g_dockPopup, &origin);
-                    if (std::abs(screen.x - origin.x) > 4 || std::abs(screen.y - origin.y) > 4) {
-                        g_popupDragging = true;
-                    }
-                }
-            }
-            // 注意：ReleaseCapture() 会同步触发 WM_CAPTURECHANGED。
-            // 必须在处理完拖拽结果之后再释放，否则那里会抢先清空拖拽状态，
-            // 导致下面的重排/拖出逻辑看到"没有在拖拽"而退化成普通点击。
-            if (g_popupDragging && g_popupDragSource >= 0) {
-                const int source = g_popupDragSource;
-                int target = g_popupDragTarget;
-                // 松手时以真实光标位置为准：lParam 在拖出窗口后可能是越界值，
-                // g_popupDragOutside 也可能停在最后一帧的状态上。
-                bool outside = g_popupDragOutside;
-                POINT cursor{};
-                if (g_dockPopup && GetCursorPos(&cursor)) {
-                    RECT popupRect{};
-                    if (GetWindowRect(g_dockPopup, &popupRect)) {
-                        outside = !PtInRect(&popupRect, cursor);
-                    }
-                }
-                ResetPopupDragState();
-                if (outside) {
-                    CommitPopupDragOut(source);
-                } else if (target >= 0 && target != source) {
-                    CommitPopupReorder(source, target);
-                } else {
-                    if (g_dockPopup) RenderDockPopup(g_dockPopup);
-                }
-                if (GetCapture() == g_dockPopup) ReleaseCapture();
+            // 拖拽中的松手由 kDockPopupPollTimerId 的光标轮询收尾（它能看到真实按键状态）。
+            // 这里只处理"没构成拖拽"的情况：交给点击逻辑。
+            if (g_popupDragSource >= 0) {
                 return 0;
             }
             ResetPopupDragState();
-            if (GetCapture() == g_dockPopup) ReleaseCapture();
             HandleDockPopupClick(x, y);
         } else if (window == g_menuBar) {
             const int item = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
@@ -3642,24 +3619,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_CAPTURECHANGED:
         if (window == g_dockPopup) {
-            // 捕获丢失只在"非正常松手"时才需要收尾（例如焦点被别的窗口抢走）。
-            // 正常的 WM_LBUTTONUP 会先处理完重排/拖出再 ReleaseCapture，
-            // 那时拖拽状态已经复位，这里什么都不做，避免重复提交。
-            if (g_popupDragging && g_popupDragSource >= 0) {
-                const int source = g_popupDragSource;
-                bool outside = g_popupDragOutside;
-                POINT cursor{};
-                if (GetCursorPos(&cursor)) {
-                    RECT popupRect{};
-                    if (GetWindowRect(g_dockPopup, &popupRect)) {
-                        outside = !PtInRect(&popupRect, cursor);
-                    }
-                }
-                ResetPopupDragState();
-                if (outside) CommitPopupDragOut(source);
-            } else {
-                ResetPopupDragState();
-            }
+            // 拖拽已改由光标轮询驱动，不再依赖鼠标捕获，这里不再做拖拽收尾，
+            // 否则会和轮询重复提交同一次拖动。
             return 0;
         }
         if (window == g_dock) {
