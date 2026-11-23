@@ -3300,8 +3300,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                         g_popupDragTarget = DockPopupEntryAt(localX, localY);
                         g_popupDragOutside = !PtInRect(&popupRect, cursor);
                         RenderDockPopup(g_dockPopup);
-                        // 左键已经松开就收尾
-                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                        // 左键是否还按着：只认 DOWN/UP 消息推断出来的 g_dockButtonHeld。
+                        // 不能用 GetAsyncKeyState——这台机器上它恒为 0，
+                        // 会让拖拽在建立的第一帧就被判成"已松手"。
+                        if (!g_dockButtonHeld) {
                             const int source = g_popupDragSource;
                             const int target = g_popupDragTarget;
                             const bool outside = g_popupDragOutside;
