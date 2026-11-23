@@ -211,6 +211,7 @@ POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素），拖�
 POINT g_popupDragOrigin{};     // 按下时的起点，用于判定"是否构成拖拽"
 bool g_popupDragOutside = false;  // 拖到弹层之外（用于拖回 Dock）
 int g_popupDragDockX = -1;        // 拖拽时 Dock 客户区内的水平位置（逻辑像素）
+bool g_popupDragOverDock = false; // 光标在 Dock 区域上空（此时由 Dock 绘制拖动图标）
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
@@ -1744,6 +1745,7 @@ void ResetPopupDragState() {
     g_popupDragOutside = false;
     g_popupDragOrigin = POINT{};
     g_popupDragDockX = -1;
+    g_popupDragOverDock = false;
     // 清掉 Dock 上残留的插入标记
     if (wasDragging && g_dock) Render(g_dock, WindowKind::Dock);
 }
@@ -2021,8 +2023,10 @@ void RenderDockPopup(HWND window) {
             }
         }
 
-        // 拖拽中的图标跟随鼠标绘制（画在最上层，所以看得见拖的是什么）
-        if (g_popupDragging && g_popupDragSource >= 0 &&
+        // 拖拽中的图标跟随鼠标绘制（画在最上层，所以看得见拖的是什么）。
+        // 注意：一旦拖到 Dock 区域上空，Dock 会被提到弹层之上，那时由 Dock 自己
+        // 绘制这个图标（见 RenderDockContent），这里就不再画，避免被 Dock 盖住看不见。
+        if (g_popupDragging && g_popupDragSource >= 0 && !g_popupDragOverDock &&
             g_popupDragSource < static_cast<int>(g_dockPopupEntries.size())) {
             Bitmap* dragged = g_dockPopupEntries[g_popupDragSource].icon;
             if (dragged) {
@@ -2317,6 +2321,27 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
             AddRoundRect(dot, x - 4.0f, 26.0f, 8.0f, 8.0f, 4.0f);
             SolidBrush dotFill(Color(235, 128, 205, 255));
             graphics.FillPath(&dotFill, &dot);
+        }
+        // 拖动图标经过 Dock 时，由 Dock 自己把它画在最上面
+        // （此时 Dock 已提到弹层之上，弹层那边不会再画这个图标）
+        if (g_popupDragging && g_popupDragOverDock && g_popupDragSource >= 0 &&
+            g_popupDragSource < static_cast<int>(g_dockPopupEntries.size())) {
+            Bitmap* dragged = g_dockPopupEntries[g_popupDragSource].icon;
+            if (dragged && g_popupDragDockX >= 0) {
+                // g_popupDragDockX 是 Dock 客户区里的逻辑 x，这里按 Dock 客户区定位
+                RECT dockClient{};
+                POINT cursor{};
+                GetCursorPos(&cursor);
+                POINT local = cursor;
+                ScreenToClient(g_dock, &local);
+                const REAL logicalX = static_cast<REAL>(UnscalePx(local.x));
+                const REAL logicalY = static_cast<REAL>(UnscalePx(local.y));
+                constexpr REAL dragSize = 64.0f;
+                graphics.DrawImage(dragged,
+                                   RectF(logicalX - dragSize / 2.0f, logicalY - dragSize / 2.0f,
+                                         dragSize, dragSize));
+                (void)dockClient;
+            }
         }
 }
 
@@ -3362,7 +3387,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                         } else {
                             g_popupDragDockX = -1;
                         }
-                        RaiseDockOverPopup(g_popupDragOutside && overDock);
+                        // Dock 被提到弹层之上时，拖动图标必须交给 Dock 绘制，否则会被挡住
+                        g_popupDragOverDock = g_popupDragOutside && overDock;
+                        RaiseDockOverPopup(g_popupDragOverDock);
                         RenderDockPopup(g_dockPopup);
                         if (g_dock) Render(g_dock, WindowKind::Dock);
                         // 左键是否还按着：只认 DOWN/UP 消息推断出来的 g_dockButtonHeld。
