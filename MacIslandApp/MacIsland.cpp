@@ -210,6 +210,7 @@ int g_popupDragTarget = -1;
 POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素），拖动时跟随鼠标
 POINT g_popupDragOrigin{};     // 按下时的起点，用于判定"是否构成拖拽"
 bool g_popupDragOutside = false;  // 拖到弹层之外（用于拖回 Dock）
+int g_popupDragDockX = -1;        // 拖拽时 Dock 客户区内的水平位置（逻辑像素）
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
@@ -1715,12 +1716,36 @@ int DockPopupEntryAt(int x, int y) {
     return -1;
 }
 
+// 拖动图标经过 Dock 时，要让 Dock 显示在弹层之上，否则弹层玻璃会把落点图标盖住，
+// 看不清楚要插到哪里。这里在拖拽期间临时把 Dock 提到弹层前面。
+bool g_dockRaisedForDrag = false;
+
+void RaiseDockOverPopup(bool raise) {
+    if (raise == g_dockRaisedForDrag) return;
+    if (!g_dock) return;
+    if (raise) {
+        SetWindowPos(g_dock, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        g_dockRaisedForDrag = true;
+    } else {
+        // Dock 回到普通层（不置顶），弹层继续保持置顶
+        SetWindowPos(g_dock, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        g_dockRaisedForDrag = false;
+    }
+}
+
 void ResetPopupDragState() {
+    const bool wasDragging = g_popupDragging || g_popupDragSource >= 0;
+    RaiseDockOverPopup(false);
     g_popupDragging = false;
     g_popupDragSource = -1;
     g_popupDragTarget = -1;
     g_popupDragOutside = false;
     g_popupDragOrigin = POINT{};
+    g_popupDragDockX = -1;
+    // 清掉 Dock 上残留的插入标记
+    if (wasDragging && g_dock) Render(g_dock, WindowKind::Dock);
 }
 
 // 把弹层里的拖拽结果写回 g_dockItems 里对应的文件夹
@@ -2269,6 +2294,29 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
                            kDockEntrySpacing) * kDockEntrySpacing;
             Pen insertMark(Color(220, 159, 220, 255), 3.0f);
             graphics.DrawLine(&insertMark, slotCenter, 34.0f, slotCenter, 86.0f);
+        }
+        // 从应用文件夹里往外拖时，在 Dock 上标出松手后的插入位置
+        if (g_popupDragging && g_popupDragOutside) {
+            const int count = static_cast<int>(g_dockItems.size());
+            int slot = count;
+            for (int i = 0; i < count; ++i) {
+                if (static_cast<REAL>(g_popupDragDockX) < DockItemCenter(i)) {
+                    slot = i;
+                    break;
+                }
+            }
+            // 插入线画在两个图标之间，边界处夹进应用区内部
+            const REAL rawX = slot >= count
+                ? DockItemCenter(count - 1) + kDockEntrySpacing
+                : DockItemCenter(slot) - kDockEntrySpacing / 2.0f;
+            const REAL x = std::clamp(rawX, 12.0f,
+                                      static_cast<REAL>(DockLeftSectionWidth()) - 12.0f);
+            Pen dropMark(Color(235, 128, 205, 255), 3.0f);
+            graphics.DrawLine(&dropMark, x, 32.0f, x, 88.0f);
+            GraphicsPath dot;
+            AddRoundRect(dot, x - 4.0f, 26.0f, 8.0f, 8.0f, 4.0f);
+            SolidBrush dotFill(Color(235, 128, 205, 255));
+            graphics.FillPath(&dotFill, &dot);
         }
 }
 
@@ -3293,13 +3341,30 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                             std::abs(cursor.y - g_popupDragOrigin.y) > 4) {
                             g_popupDragging = true;
                             g_dockPopupHoverIndex = -1;
+                            // 拖动开始就把 Dock 提到弹层之上：光标一旦移动到 Dock 区域，
+                            // 落点图标才不会被弹层玻璃挡住。
+                            RaiseDockOverPopup(true);
                         }
                     }
                     if (g_popupDragging) {
                         g_popupDragPoint = POINT{ localX, localY };
                         g_popupDragTarget = DockPopupEntryAt(localX, localY);
                         g_popupDragOutside = !PtInRect(&popupRect, cursor);
+                        // 只有在 Dock 区域上方才需要盖住弹层，避免挡住弹层本身的内容
+                        RECT dockRect{};
+                        const bool overDock = g_dock && GetWindowRect(g_dock, &dockRect) &&
+                            PtInRect(&dockRect, cursor) != FALSE;
+                        // 记录光标在 Dock 客户区的位置，供 Dock 绘制插入标记
+                        if (overDock) {
+                            POINT dockClient = cursor;
+                            ScreenToClient(g_dock, &dockClient);
+                            g_popupDragDockX = UnscalePx(dockClient.x);
+                        } else {
+                            g_popupDragDockX = -1;
+                        }
+                        RaiseDockOverPopup(g_popupDragOutside && overDock);
                         RenderDockPopup(g_dockPopup);
+                        if (g_dock) Render(g_dock, WindowKind::Dock);
                         // 左键是否还按着：只认 DOWN/UP 消息推断出来的 g_dockButtonHeld。
                         // 不能用 GetAsyncKeyState——这台机器上它恒为 0，
                         // 会让拖拽在建立的第一帧就被判成"已松手"。
