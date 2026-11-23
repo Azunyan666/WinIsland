@@ -117,6 +117,12 @@ constexpr UINT kDockDissolveFolder = 1502;
 constexpr UINT kDockEmptyRecycleBin = 1503;
 constexpr UINT kDockOpenRecycleBin = 1504;
 constexpr UINT kDockRenameFolder = 1506;
+constexpr UINT kScaleAuto = 1601;
+constexpr UINT kScale110 = 1611;
+constexpr UINT kScale125 = 1612;
+constexpr UINT kScale150 = 1613;
+constexpr UINT kScale175 = 1614;
+constexpr UINT kScale200 = 1615;
 constexpr int kDockEntrySpacing = 64;
 constexpr int kDockFolderDropRadius = 22;
 constexpr int kDockSpecialSpacing = 58;
@@ -268,6 +274,32 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
 void StartIslandMorph(bool expand);
 void UpdateWindowPosition(HWND window, WindowKind kind);
 std::wstring PromptFolderName(HWND owner, const std::wstring& current);
+
+// 根据屏幕分辨率估算额外的界面缩放系数。
+// 注意：返回的是"在系统 DPI 之外再乘多少"，所以这里比较的是逻辑分辨率
+// （物理像素 / 系统 DPI 缩放）。调用方会用 g_uiScale *= 结果。
+REAL ComputeAutoUiScale() {
+    HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{ sizeof(info) };
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) return 1.0f;
+    const int physicalHeight = info.rcMonitor.bottom - info.rcMonitor.top;
+    const int physicalWidth = info.rcMonitor.right - info.rcMonitor.left;
+    if (physicalHeight <= 0 || physicalWidth <= 0) return 1.0f;
+
+    // 逻辑高度（系统 DPI 之后）：这才是界面实际拥有的布局空间
+    const REAL logicalHeight = static_cast<REAL>(physicalHeight) / g_uiScale;
+    // 基准不是 1080，而是 900：MacIsland 的 Dock/顶部栏/岛都是"小而精"的元素，
+    // 在 1080 逻辑高度下按 1.0 绘制会显得偏小，取 900 让常规屏也能得到 ~1.1~1.2 的加成。
+    REAL factor = logicalHeight / 900.0f;
+    // 超宽屏按宽度再压一点，避免 Dock 撑出屏幕
+    const REAL aspect = static_cast<REAL>(physicalWidth) / static_cast<REAL>(physicalHeight);
+    if (aspect > 2.1f) factor *= 0.92f;
+    // 上限压到 1.6：再大 Dock 在 2560 宽屏上会接近满屏
+    factor = std::clamp(factor, 1.0f, 1.6f);
+    // 向上取到 5% 的整数档，观感更稳定
+    const int percent = static_cast<int>(std::lround(factor * 20.0f)) * 5;
+    return std::clamp(static_cast<REAL>(percent) / 100.0f, 1.0f, 1.6f);
+}
 
 std::wstring SettingsFile() {
     wchar_t executable[MAX_PATH]{};
@@ -1354,8 +1386,7 @@ void UpdateWindowPosition(HWND window, WindowKind kind) {
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-int DockPopupBodyHeight() {
-    return g_dockPopupType == DockPopupType::Stack ? 342 : 330;
+int DockPopupBodyHeight() {    return g_dockPopupType == DockPopupType::Stack ? 342 : 330;
 }
 
 int DockPopupPageSize() {
@@ -2718,6 +2749,26 @@ void ShowContextMenu(HWND owner) {
     AppendMenuW(fishMenu, MF_STRING | (g_fisheyeLevel == 1 ? MF_CHECKED : 0), kFishEyeSoft, L"柔和鱼眼");
     AppendMenuW(fishMenu, MF_STRING | (g_fisheyeLevel == 2 ? MF_CHECKED : 0), kFishEyeStrong, L"强鱼眼");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(fishMenu), L"Dock 鱼眼效果");
+
+    // 界面缩放：自动（按分辨率）/ 固定几档，重启后生效
+    HMENU scaleMenu = CreatePopupMenu();
+    const int currentScale = static_cast<int>(std::lround(g_uiScale * 100.0f));
+    const int configured = GetPrivateProfileIntW(L"Appearance", L"UiScale", 0, SettingsFile().c_str());
+    AppendMenuW(scaleMenu, MF_STRING | (configured == 0 ? MF_CHECKED : 0),
+                kScaleAuto, L"自动（按分辨率）");
+    struct { UINT id; int percent; } scaleItems[] = {
+        { kScale110, 110 }, { kScale125, 125 }, { kScale150, 150 },
+        { kScale175, 175 }, { kScale200, 200 }};
+    for (const auto& item : scaleItems) {
+        wchar_t label[32]{};
+        swprintf_s(label, L"%d%%%s", item.percent,
+                   configured == item.percent ? L"  （当前）" : L"");
+        AppendMenuW(scaleMenu, MF_STRING | (configured == item.percent ? MF_CHECKED : 0),
+                    item.id, label);
+    }
+    wchar_t scaleLabel[64]{};
+    swprintf_s(scaleLabel, L"界面缩放（当前 %d%%）", currentScale);
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scaleMenu), scaleLabel);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 MacIsland");
     POINT cursor{};
@@ -2754,6 +2805,29 @@ void ShowContextMenu(HWND owner) {
     case kFishEyeOff: g_fisheyeLevel = 0; break;
     case kFishEyeSoft: g_fisheyeLevel = 1; break;
     case kFishEyeStrong: g_fisheyeLevel = 2; break;
+    // 界面缩放：写进 settings.ini，提示用户重启生效（运行期改缩放要重建所有窗口和缓存，
+    // 在这里直接重建风险太大，不如提示重启）
+    case kScaleAuto:
+    case kScale110:
+    case kScale125:
+    case kScale150:
+    case kScale175:
+    case kScale200: {
+        int percent = 0;
+        if (selected == kScale110) percent = 110;
+        else if (selected == kScale125) percent = 125;
+        else if (selected == kScale150) percent = 150;
+        else if (selected == kScale175) percent = 175;
+        else if (selected == kScale200) percent = 200;
+        wchar_t value[8]{};
+        swprintf_s(value, L"%d", percent);
+        WritePrivateProfileStringW(L"Appearance", L"UiScale", value, SettingsFile().c_str());
+        MessageBoxW(owner,
+                    percent == 0 ? L"界面缩放已设为自动。\n重启 MacIsland 后生效。"
+                                 : L"界面缩放已保存。\n重启 MacIsland 后生效。",
+                    L"MacIsland", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     case kMenuExit:
         PostMessageW(g_window, WM_APP_EXIT, 0, 0);
         return;
@@ -3314,6 +3388,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (GetEnvironmentVariableW(L"MACISLAND_UI_SCALE", scaleOverride, 32) > 0) {
         const double value = _wtof(scaleOverride);
         if (value >= 0.5 && value <= 4.0) g_uiScale = static_cast<REAL>(value);
+    }
+    // 叠加"分辨率自适应"：大屏 + 低 DPI 时按比例放大，避免界面显得太小。
+    // settings.ini 的 UiScale 可强行指定（0 或缺失 = 自动）。
+    {
+        wchar_t settingsPath[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(nullptr, settingsPath, MAX_PATH);
+        int configured = 0;
+        if (length > 0 && length < MAX_PATH) {
+            std::wstring path(settingsPath, length);
+            const size_t separator = path.find_last_of(L"\\/");
+            if (separator != std::wstring::npos) {
+                path.resize(separator + 1);
+                path += L"settings.ini";
+                configured = GetPrivateProfileIntW(L"Appearance", L"UiScale", 0, path.c_str());
+            }
+        }
+        if (configured >= 100 && configured <= 200) {
+            g_uiScale = static_cast<REAL>(configured) / 100.0f;
+        } else if (GetEnvironmentVariableW(L"MACISLAND_UI_SCALE", scaleOverride, 32) == 0) {
+            g_uiScale *= ComputeAutoUiScale();
+        }
     }
     LoadSettings();
     LoadDockItems();
