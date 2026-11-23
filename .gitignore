@@ -23,3 +23,6 @@ MacIslandApp/.tools/*.obj
 
 # 多文件编译的中间产物目录
 MacIslandApp/obj/
+
+# 验证截图临时目录
+MacIslandApp/.dsh-pilot/

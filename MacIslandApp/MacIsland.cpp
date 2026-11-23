@@ -1750,6 +1750,8 @@ void CommitPopupReorder(int source, int target) {
 }
 
 // 拖到弹层外面松手：把应用移出文件夹，插到 Dock 应用区末尾
+// 把应用移出文件夹，插入位置取决于松手时鼠标在 Dock 上的水平位置；
+// 不在 Dock 上时追加到末尾。
 void CommitPopupDragOut(int source) {
     if (g_dockPopupFolderIndex < 0 ||
         g_dockPopupFolderIndex >= static_cast<int>(g_dockItems.size())) return;
@@ -1757,6 +1759,33 @@ void CommitPopupDragOut(int source) {
     std::vector<DockItem>& children = g_dockItems[g_dockPopupFolderIndex].children;
     const int absoluteSource = g_dockPopupPage * DockPopupPageSize() + source;
     if (absoluteSource < 0 || absoluteSource >= static_cast<int>(children.size())) return;
+
+    // 先算插入点：把鼠标屏幕坐标转成 Dock 客户区（逻辑像素），
+    // 再换算成"插入到第几个应用之前"
+    int insertIndex = -1;
+    POINT cursor{};
+    if (GetCursorPos(&cursor) && g_dock) {
+        POINT client = cursor;
+        ScreenToClient(g_dock, &client);
+        client.x = UnscalePx(client.x);
+        client.y = UnscalePx(client.y);
+        RECT dockClient{};
+        if (GetClientRect(g_dock, &dockClient)) {
+            const int dockWidthLogical = UnscalePx(dockClient.right);
+            if (client.x >= 0 && client.y >= 0 && client.y <= kDockH &&
+                client.x < DockLeftSectionWidth()) {
+                // 找到离鼠标最近的图标中心，插到它前面或后面
+                insertIndex = static_cast<int>(g_dockItems.size());
+                for (int i = 0; i < static_cast<int>(g_dockItems.size()); ++i) {
+                    if (client.x < DockItemCenter(i)) {
+                        insertIndex = i;
+                        break;
+                    }
+                }
+            }
+            (void)dockWidthLogical;
+        }
+    }
 
     DockItem removed = std::move(children[absoluteSource]);
     children.erase(children.begin() + absoluteSource);
@@ -1768,7 +1797,16 @@ void CommitPopupDragOut(int source) {
     } else {
         SetDockPopupFolderContents(children, g_dockPopupTitle);
     }
-    g_dockItems.push_back(std::move(removed));
+    // 文件夹被移除后，它之前的位置会让后面的下标整体前移，插入点要相应修正
+    if (insertIndex < 0) {
+        g_dockItems.push_back(std::move(removed));
+    } else {
+        // insertIndex 是基于"旧列表"算的；文件夹已删除时，落在它后面的目标下标要减 1
+        int target = insertIndex;
+        if (children.empty() && folderIndex < insertIndex) --target;
+        target = std::clamp(target, 0, static_cast<int>(g_dockItems.size()));
+        g_dockItems.insert(g_dockItems.begin() + target, std::move(removed));
+    }
     SaveDockItems();
     ReloadDockIcons();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
@@ -1945,6 +1983,41 @@ void RenderDockPopup(HWND window) {
                 DrawText(graphics, g_dockPopupEntries[index].name,
                     cellX + 2.0f, cellY + 57.0f, 86.0f, 22.0f, 10.5f,
                     Color(228, 48, 47, 53), StringAlignmentCenter);
+            } else {
+                // 源格留一个淡色占位框，提示"这个位置空出来了"
+                GraphicsPath ghost;
+                AddRoundRect(ghost, iconX, iconY, 54.0f, 54.0f, 14.0f);
+                SolidBrush ghostFill(Color(30, 255, 255, 255));
+                graphics.FillPath(&ghostFill, &ghost);
+                Pen ghostEdge(Color(70, 255, 255, 255), 1.0f);
+                graphics.DrawPath(&ghostEdge, &ghost);
+            }
+        }
+
+        // 拖拽中的图标跟随鼠标绘制（画在最上层，所以看得见拖的是什么）
+        if (g_popupDragging && g_popupDragSource >= 0 &&
+            g_popupDragSource < static_cast<int>(g_dockPopupEntries.size())) {
+            Bitmap* dragged = g_dockPopupEntries[g_popupDragSource].icon;
+            if (dragged) {
+                constexpr REAL dragSize = 64.0f;
+                const REAL dragX = static_cast<REAL>(g_popupDragPoint.x) - dragSize / 2.0f;
+                const REAL dragY = static_cast<REAL>(g_popupDragPoint.y) - dragSize / 2.0f;
+                // 拖出弹层时半透明，提示"松手就移出文件夹"
+                if (g_popupDragOutside) {
+                    ImageAttributes fade;
+                    ColorMatrix matrix = {
+                        0.7f, 0.0f, 0.0f, 0.0f, 0.0f,
+                        0.0f, 0.7f, 0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.7f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f, 0.7f, 0.0f,
+                        0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+                    fade.SetColorMatrix(&matrix, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+                    graphics.DrawImage(dragged, RectF(dragX, dragY, dragSize, dragSize),
+                                       0.0f, 0.0f, static_cast<REAL>(dragged->GetWidth()),
+                                       static_cast<REAL>(dragged->GetHeight()), UnitPixel, &fade);
+                } else {
+                    graphics.DrawImage(dragged, RectF(dragX, dragY, dragSize, dragSize));
+                }
             }
         }
     } else {
@@ -3124,7 +3197,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         return 0;
     }
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
         if (window == g_dockPopup) {
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
@@ -3134,6 +3207,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 const int movedY = std::abs(y - g_popupDragPoint.y);
                 if (!g_popupDragging && (movedX > 4 || movedY > 4)) {
                     g_popupDragging = true;
+                    // 捕获鼠标，保证拖出弹层后仍能收到后续的移动和松开消息
+                    SetCapture(g_dockPopup);
+                    g_dockPopupHoverIndex = -1;
                 }
                 if (g_popupDragging) {
                     g_popupDragPoint = POINT{ x, y };
@@ -3196,6 +3272,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             TrackMouseEvent(&tracking);
         }
         return 0;
+    }
     case WM_MOUSELEAVE:
         if (window == g_dockPopup) {
             g_dockPopupHoverIndex = -1;
@@ -3214,8 +3291,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_TIMER:
         if (window == g_dock && wParam == kDockPopupPollTimerId && g_dockPopup) {
-            // 拖拽期间不要让弹层自动关闭：拖出到 Dock 是正常操作
-            if (g_popupDragging) return 0;
+            // 拖拽期间（含"已按下但还没移动"的阶段）不要让弹层自动关闭：
+            // 否则鼠标一离开弹层，弹层会在进入拖拽状态之前就被关掉。
+            if (g_popupDragging || (g_popupDragSource >= 0 && g_dockButtonHeld)) return 0;
             POINT cursor{};
             RECT popupRect{};
             RECT dockRect{};
@@ -3334,7 +3412,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         Render(g_menuBar, WindowKind::MenuBar);
         Render(g_dock, WindowKind::Dock);
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
         if (window == g_dockPopup) {
             // 弹层里按下：记住起点，移动超过阈值才算拖拽（避免和"点击打开"抢事件）
             const int x = UnscalePx(GET_X_LPARAM(lParam));
@@ -3371,7 +3449,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         break;
-    case WM_LBUTTONUP:
+    }
+    case WM_LBUTTONUP: {
         if (window == g_dockPopup) {
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
@@ -3379,8 +3458,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             if (ReleaseCapture() == FALSE) { /* 未捕获也无妨 */ }
             if (g_popupDragging && g_popupDragSource >= 0) {
                 const int source = g_popupDragSource;
-                const bool outside = g_popupDragOutside;
-                const int target = g_popupDragTarget;
+                int target = g_popupDragTarget;
+                // 松手时以真实光标位置为准：lParam 在拖出窗口后可能是越界值，
+                // g_popupDragOutside 也可能停在最后一帧的状态上。
+                bool outside = g_popupDragOutside;
+                POINT cursor{};
+                if (g_dockPopup && GetCursorPos(&cursor)) {
+                    RECT popupRect{};
+                    if (GetWindowRect(g_dockPopup, &popupRect)) {
+                        outside = !PtInRect(&popupRect, cursor);
+                    }
+                }
                 ResetPopupDragState();
                 if (outside) {
                     CommitPopupDragOut(source);
@@ -3437,19 +3525,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             ResetDockDragState();
             Render(g_dock, WindowKind::Dock);
+            // 刚合并出的文件夹：直接打开弹层并进入标题改名状态，不另弹对话框
             if (g_pendingFolderRename >= 0 &&
                 g_pendingFolderRename < static_cast<int>(g_dockItems.size())) {
                 const int index = g_pendingFolderRename;
                 g_pendingFolderRename = -1;
-                const std::wstring renamed = PromptFolderName(window, g_dockItems[index].name);
-                if (!renamed.empty() && renamed != g_dockItems[index].name) {
-                    g_dockItems[index].name = renamed;
-                    SaveDockItems();
-                }
-                Render(g_dock, WindowKind::Dock);
+                OpenDockFolderPopup(index, static_cast<int>(DockItemCenter(index)));
+                BeginInlineTitleEdit();
             }
         }
         return 0;
+    }
     case WM_RBUTTONUP:
         if (window == g_dockPopup) {
             CloseDockPopup();
@@ -3523,6 +3609,25 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         CloseAllWindows();
         return 0;
     case WM_CAPTURECHANGED:
+        if (window == g_dockPopup) {
+            // 弹层的拖拽靠捕获维持，捕获丢了就当作松手处理掉拖拽状态
+            if (g_popupDragging && g_popupDragSource >= 0) {
+                const int source = g_popupDragSource;
+                bool outside = g_popupDragOutside;
+                POINT cursor{};
+                if (GetCursorPos(&cursor)) {
+                    RECT popupRect{};
+                    if (GetWindowRect(g_dockPopup, &popupRect)) {
+                        outside = !PtInRect(&popupRect, cursor);
+                    }
+                }
+                ResetPopupDragState();
+                if (outside) CommitPopupDragOut(source);
+            } else {
+                ResetPopupDragState();
+            }
+            return 0;
+        }
         if (window == g_dock) {
             if (!g_dockButtonHeld && g_dockDragging) {
                 POINT cursor{};
