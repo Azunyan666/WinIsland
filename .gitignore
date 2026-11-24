@@ -26,3 +26,7 @@ MacIslandApp/obj/
 
 # 验证截图临时目录
 MacIslandApp/.dsh-pilot/
+
+# 诊断日志
+MacIslandApp/dock-launch.log
+MacIslandApp/launch-error.log

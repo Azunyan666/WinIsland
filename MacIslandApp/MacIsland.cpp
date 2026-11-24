@@ -3176,14 +3176,101 @@ void ShowContextMenu(HWND owner) {
     ApplySettings();
 }
 
+// 把诊断写入 exe 目录下的 dock-launch.log
+void LogLaunch(const wchar_t* format, ...) {
+    wchar_t exePath[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    std::wstring log(exePath, n);
+    const size_t slash = log.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return;
+    log.resize(slash + 1);
+    log += L"dock-launch.log";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, log.c_str(), L"a, ccs=UTF-8") != 0 || !f) return;
+    va_list args;
+    va_start(args, format);
+    vfwprintf(f, format, args);
+    va_end(args);
+    fwprintf(f, L"\n");
+    fclose(f);
+}
+
+// 把 .lnk 解析成「目标 exe + 工作目录 + 参数」。
+// 不能直接用 ShellExecuteEx 打开 .lnk：实测本机经快捷方式启动微信/企业微信
+// 会立刻崩溃（企业微信返回 0x80000003），直接启动目标 exe 则完全正常。
+bool ResolveShortcut(const std::wstring& shortcutPath, std::wstring& target,
+                     std::wstring& workingDir, std::wstring& arguments) {
+    IShellLinkW* link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&link))) || !link) return false;
+    bool ok = false;
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))) && file) {
+        if (SUCCEEDED(file->Load(shortcutPath.c_str(), STGM_READ))) {
+            wchar_t path[MAX_PATH]{};
+            WIN32_FIND_DATAW data{};
+            if (SUCCEEDED(link->GetPath(path, MAX_PATH, &data, SLGP_UNCPRIORITY)) &&
+                path[0] != L'\0') {
+                target = path;
+                wchar_t dir[MAX_PATH]{};
+                if (SUCCEEDED(link->GetWorkingDirectory(dir, MAX_PATH)) && dir[0] != L'\0') {
+                    workingDir = dir;
+                }
+                wchar_t args[1024]{};
+                if (SUCCEEDED(link->GetArguments(args, 1024))) arguments = args;
+                ok = true;
+            }
+        }
+        file->Release();
+    }
+    link->Release();
+    return ok;
+}
+
 void ActivateDockEntry(HWND owner, int index) {
     if (index < 0 || index >= static_cast<int>(g_dockItems.size())) return;
     if (g_dockItems[index].type == DockEntryType::Folder) {
         OpenDockFolderPopup(index, static_cast<int>(DockItemCenter(index)));
-    } else {
-        ShellExecuteW(owner, L"open", g_dockItems[index].command.c_str(),
-                      nullptr, nullptr, SW_SHOWNORMAL);
+        return;
     }
+
+    const std::wstring command = g_dockItems[index].command;
+    LogLaunch(L"[%d] %ls -> [%ls]", index, g_dockItems[index].name.c_str(), command.c_str());
+    if (command.empty()) return;
+
+    // .lnk：解析后直接启动真实 exe（绕开会崩溃的 shell 快捷方式路径）
+    if (command.size() > 4 && _wcsicmp(command.c_str() + command.size() - 4, L".lnk") == 0) {
+        std::wstring target, workingDir, arguments;
+        const bool resolved = ResolveShortcut(command, target, workingDir, arguments);
+        LogLaunch(L"  resolve=%d target=[%ls] dir=[%ls]", resolved ? 1 : 0,
+                  target.c_str(), workingDir.c_str());
+        if (resolved && !target.empty()) {
+            if (workingDir.empty()) {
+                workingDir = target;
+                const size_t slash = workingDir.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) workingDir.resize(slash);
+            }
+            std::wstring cmdLine = L"\"" + target + L"\"";
+            if (!arguments.empty()) cmdLine += L" " + arguments;
+            STARTUPINFOW startup{ sizeof(startup) };
+            PROCESS_INFORMATION process{};
+            if (CreateProcessW(target.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, 0,
+                               nullptr, workingDir.empty() ? nullptr : workingDir.c_str(),
+                               &startup, &process)) {
+                LogLaunch(L"  CreateProcess OK pid=%lu", process.dwProcessId);
+                CloseHandle(process.hThread);
+                CloseHandle(process.hProcess);
+                return;
+            }
+            LogLaunch(L"  CreateProcess FAILED err=%lu", GetLastError());
+        }
+    }
+
+    const HINSTANCE shellResult = ShellExecuteW(owner, L"open", command.c_str(),
+                                                nullptr, nullptr, SW_SHOWNORMAL);
+    LogLaunch(L"  ShellExecute ret=%lld",
+              static_cast<long long>(reinterpret_cast<INT_PTR>(shellResult)));
 }
 
 void ActivateDockSpecial(HWND owner, DockSpecial special) {
