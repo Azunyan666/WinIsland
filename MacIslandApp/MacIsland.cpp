@@ -138,6 +138,7 @@ bool g_expanded = false;
 bool g_islandTemporarilyTopmost = false;
 HWND g_islandPreviousZOrder = nullptr;
 bool g_islandPointerInside = false;
+bool g_islandHiddenForFullscreen = false;  // 前台全屏应用时隐藏灵动岛，避免遮挡视野
 bool g_islandAnimating = false;
 bool g_animationTargetExpanded = false;
 REAL g_animationFromProgress = 0.0f;
@@ -980,6 +981,7 @@ void ShowMenuBarPopup(int item) {
 }
 
 void StartIslandMorph(bool expand) {
+    if (expand && g_islandHiddenForFullscreen) return;  // 全屏应用时不弹出
     const REAL current = IslandMorphProgress();
     const REAL target = expand ? 1.0f : 0.0f;
     if (!g_islandAnimating && current == target) return;
@@ -997,6 +999,11 @@ void StartIslandMorph(bool expand) {
 
 void UpdateWindowPosition(HWND window, WindowKind kind) {
     if (!window) return;
+    // 全屏应用在前台时保持隐藏，避免被展开/动画重新显示出来
+    if (kind == WindowKind::Island && g_islandHiddenForFullscreen) {
+        ShowWindow(window, SW_HIDE);
+        return;
+    }
     int width = kCollapsedW;
     int height = kCollapsedH;
     if (kind == WindowKind::Island) {
@@ -2092,6 +2099,59 @@ void RefreshMenuBarStatus() {
     Render(g_menuBar, WindowKind::MenuBar);
 }
 
+// 前台是否为全屏应用（游戏 / 演示 / 全屏视频等）
+bool FullscreenAppInForeground() {
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground) return false;
+    if (foreground == g_window || foreground == g_menuBar || foreground == g_dock ||
+        foreground == g_dockPopup) {
+        return false;
+    }
+
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (SUCCEEDED(SHQueryUserNotificationState(&state)) &&
+        (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+         state == QUNS_PRESENTATION_MODE)) {
+        return true;
+    }
+
+    // 无边框全屏游戏不一定上报 D3D 全屏状态，再看窗口是否铺满整个显示器
+    RECT rect{};
+    if (!GetWindowRect(foreground, &rect)) return false;
+    const HMONITOR monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{ sizeof(info) };
+    if (!GetMonitorInfoW(monitor, &info)) return false;
+    const RECT& bounds = info.rcMonitor;
+    if (rect.left > bounds.left + 1 || rect.top > bounds.top + 1 ||
+        rect.right < bounds.right - 1 || rect.bottom < bounds.bottom - 1) {
+        return false;
+    }
+    wchar_t className[64]{};
+    GetClassNameW(foreground, className, 64);
+    return _wcsicmp(className, L"Progman") != 0 &&
+           _wcsicmp(className, L"WorkerW") != 0 &&
+           _wcsicmp(className, L"Shell_TrayWnd") != 0;
+}
+
+// 全屏应用在前台时隐藏灵动岛，退出全屏后恢复
+void UpdateIslandFullscreenVisibility() {
+    const bool fullscreen = FullscreenAppInForeground();
+    if (fullscreen == g_islandHiddenForFullscreen) return;
+    g_islandHiddenForFullscreen = fullscreen;
+    if (fullscreen) {
+        g_islandPointerInside = false;
+        KillTimer(g_window, kAutoCollapseTimerId);
+        KillTimer(g_window, kAnimationTimerId);
+        g_islandAnimating = false;
+        g_expanded = false;
+        g_animationTargetExpanded = false;
+        ShowWindow(g_window, SW_HIDE);
+    } else {
+        UpdateWindowPosition(g_window, WindowKind::Island);
+        Render(g_window, WindowKind::Island);
+    }
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_NCHITTEST:
@@ -2233,6 +2293,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         if (wParam == kHoverPollTimerId) {
+            UpdateIslandFullscreenVisibility();
+            if (g_islandHiddenForFullscreen) return 0;
             POINT cursor{};
             RECT bounds{};
             GetCursorPos(&cursor);
@@ -2288,7 +2350,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             g_lastWeatherUpdate = GetTickCount64();
             FetchWeatherAsync();
         }
-        Render(g_window, WindowKind::Island);
+        if (!g_islandHiddenForFullscreen) Render(g_window, WindowKind::Island);
         // 顶部栏只显示到分钟、电池变化也很慢：状态串没变就不必每秒重绘整屏。
         // Dock 的内容与时间无关，只在交互/配置变化时由各自路径重绘。
         RefreshMenuBarStatus();
@@ -2429,7 +2491,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             ReleaseAlbumArt();
             g_albumArt = BitmapFromBytes(snapshot->artwork);
         }
-        if (g_mediaPlaying && !g_mediaWasPlaying && !g_islandPageChangedByUser) {
+        if (g_mediaPlaying && !g_mediaWasPlaying && !g_islandPageChangedByUser &&
+            !g_islandHiddenForFullscreen) {
             g_islandPage = IslandPage::Player;
             if (!g_expanded) {
                 StartIslandMorph(true);
