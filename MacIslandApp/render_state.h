@@ -56,6 +56,7 @@ extern bool g_mediaPlaying;
 extern HWND g_dock;
 extern bool g_dockButtonHeld;   // Dock 拖拽与弹层拖拽共享的左键按下状态
 extern std::wstring g_downloadsPath;
+extern std::wstring g_picturesPath;
 extern std::vector<DockItem> g_dockItems;
 extern std::vector<Gdiplus::Bitmap*> g_dockIcons;
 extern Gdiplus::Bitmap* g_downloadsIcon;

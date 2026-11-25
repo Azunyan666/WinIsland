@@ -142,7 +142,7 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
     }
     const DockSpecial hoveredSpecial = DockSpecialAtX(count, g_dockHoverX);
     if (hoveredSpecial != DockSpecial::None) {
-        std::wstring name = hoveredSpecial == DockSpecial::Stack ? L"叠放" :
+        std::wstring name = hoveredSpecial == DockSpecial::Stack ? L"图片" :
             (hoveredSpecial == DockSpecial::Downloads ? L"下载" : L"回收站");
         DrawDockTooltip(graphics, DockSpecialCenter(count, hoveredSpecial), name);
     }

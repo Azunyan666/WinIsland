@@ -181,6 +181,7 @@ std::vector<Bitmap*> g_dockIcons;
 Bitmap* g_downloadsIcon = nullptr;
 Bitmap* g_recycleBinIcon = nullptr;
 std::wstring g_downloadsPath;
+std::wstring g_picturesPath;
 Bitmap* g_albumArt = nullptr;
 std::vector<std::wstring> g_tempFiles;
 std::wstring g_clipboardText;     // 面板里显示的预览（超长会截断）
@@ -499,6 +500,17 @@ std::wstring DownloadsFolderPath() {
     return result;
 }
 
+std::wstring PicturesFolderPath() {
+    PWSTR rawPath = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr, &rawPath)) ||
+        !rawPath) {
+        return L"";
+    }
+    std::wstring result(rawPath);
+    CoTaskMemFree(rawPath);
+    return result;
+}
+
 
 Bitmap* CreateFolderDockIcon(const DockItem& folder) {
     auto* icon = new Bitmap(kDockIconCacheSize, kDockIconCacheSize, PixelFormat32bppPARGB);
@@ -542,6 +554,7 @@ Bitmap* CreateFolderDockIcon(const DockItem& folder) {
 
 void LoadDockIcons() {
     g_downloadsPath = DownloadsFolderPath();
+    g_picturesPath = PicturesFolderPath();
     delete g_downloadsIcon;
     g_downloadsIcon = g_downloadsPath.empty() ? nullptr : LoadShellIconBitmap(g_downloadsPath);
     delete g_recycleBinIcon;

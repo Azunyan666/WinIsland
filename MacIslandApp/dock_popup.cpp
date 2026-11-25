@@ -165,12 +165,12 @@ void OpenDockFolderPopup(int folderIndex, int anchorX) {
 void OpenDockStackPopup() {
     CloseDockPopup();
     g_dockPopupType = DockPopupType::Stack;
-    g_dockPopupTitle = L"下载";
+    g_dockPopupTitle = L"图片";
     g_dockPopupPage = 0;
     g_dockPopupAnchorX = static_cast<int>(DockSpecialCenter(g_dockItems.size(), DockSpecial::Stack));
-    if (!g_downloadsPath.empty()) {
+    if (!g_picturesPath.empty()) {
         WIN32_FIND_DATAW data{};
-        const std::wstring pattern = g_downloadsPath + L"\\*";
+        const std::wstring pattern = g_picturesPath + L"\\*";
         HANDLE find = FindFirstFileW(pattern.c_str(), &data);
         std::vector<std::pair<FILETIME, WIN32_FIND_DATAW>> recent;
         if (find != INVALID_HANDLE_VALUE) {
@@ -187,7 +187,7 @@ void OpenDockStackPopup() {
         for (const auto& item : recent) {
             DockPopupEntry entry;
             entry.name = item.second.cFileName;
-            entry.path = g_downloadsPath + L"\\" + entry.name;
+            entry.path = g_picturesPath + L"\\" + entry.name;
             entry.isDirectory = (item.second.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             g_dockPopupEntries.push_back(std::move(entry));
         }
@@ -533,9 +533,9 @@ void HandleDockPopupClick(int x, int y) {
     }
     if (g_dockPopupType == DockPopupType::Stack &&
         PtInRect(&g_dockPopupMoreRect, POINT{ x, y })) {
-        const std::wstring downloads = g_downloadsPath;
+        const std::wstring pictures = g_picturesPath;
         CloseDockPopup();
-        if (!downloads.empty()) StartLaunchTarget(downloads);
+        if (!pictures.empty()) StartLaunchTarget(pictures);
         return;
     }
 
@@ -769,7 +769,7 @@ void RenderDockPopup(HWND window) {
             SolidBrush moreFill(Color(62, 255, 255, 255));
             graphics.FillPath(&moreFill, &more);
         }
-        DrawText(graphics, L"在下载文件夹中显示", static_cast<REAL>(g_dockPopupMoreRect.left),
+        DrawText(graphics, L"在图片文件夹中显示", static_cast<REAL>(g_dockPopupMoreRect.left),
                  static_cast<REAL>(g_dockPopupMoreRect.top),
                  static_cast<REAL>(g_dockPopupMoreRect.right - g_dockPopupMoreRect.left),
                  static_cast<REAL>(g_dockPopupMoreRect.bottom - g_dockPopupMoreRect.top),
@@ -787,7 +787,7 @@ void RenderDockPopup(HWND window) {
     }
 
     if (g_dockPopupType == DockPopupType::Stack && g_dockPopupEntries.empty()) {
-        DrawText(graphics, L"下载文件夹为空", 30.0f, 110.0f,
+        DrawText(graphics, L"图片文件夹为空", 30.0f, 110.0f,
                  static_cast<REAL>(width - 60), 60.0f, 15.0f,
                  Color(192, 73, 74, 81), StringAlignmentCenter);
     }
