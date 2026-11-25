@@ -205,6 +205,7 @@ std::atomic<bool> g_shuttingDown = false;
 
 void StartIslandMorph(bool expand);
 std::wstring PromptFolderName(HWND owner, const std::wstring& current);
+void KeepIslandAboveMenuBar();
 
 // 根据屏幕分辨率估算额外的界面缩放系数。
 // 注意：返回的是"在系统 DPI 之外再乘多少"，所以这里比较的是逻辑分辨率
@@ -996,6 +997,7 @@ void ShowMenuBarPopup(int item) {
         cursor.x, cursor.y, 0, g_menuBar, nullptr);
     DestroyMenu(menu);
     if (command) HandleMenuBarCommand(command);
+    KeepIslandAboveMenuBar();
 }
 
 void StartIslandMorph(bool expand) {
@@ -1070,6 +1072,25 @@ void UpdateWindowPosition(HWND window, WindowKind kind) {
     }
     SetWindowPos(window, insertAfter, x, y, physicalWidth, physicalHeight,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    // 顶部栏是一条半透明玻璃，一旦它排到灵动岛上面，岛就会被罩住发虚。
+    // SetWindowPos 的 hWndInsertAfter 是"排在被移动窗口上面"的窗口，所以
+    // 要让顶部栏待在岛下面，这里移动的是顶部栏：SetWindowPos(顶部栏, 岛)。
+    if (kind == WindowKind::Island && !g_expanded && !g_islandAnimating &&
+        IsWindow(g_menuBar) && IsWindowVisible(g_menuBar)) {
+        SetWindowPos(g_menuBar, window, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+// 打开顶部栏菜单时 SetForegroundWindow 会把整条顶部栏升到非置顶层的最上面，
+// 收起的灵动岛就落到了半透明玻璃的下面。菜单操作结束后把顶部栏移回岛的下方。
+void KeepIslandAboveMenuBar() {
+    if (!g_window || !g_menuBar) return;
+    if (g_islandHiddenForFullscreen || !IsWindowVisible(g_window)) return;
+    if (g_expanded || g_islandAnimating) return;
+    SetWindowPos(g_menuBar, g_window, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 
