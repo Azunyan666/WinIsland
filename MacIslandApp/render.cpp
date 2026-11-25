@@ -45,7 +45,8 @@ void RenderMenuBarContent(Graphics& graphics, int width, int height) {
     // 所以 100% 接电时显示纯电池，98% 充电时才出现绿色闪电
     const bool charging =
         (g_power.BatteryFlag & 8) != 0 || (!hasBattery && g_power.ACLineStatus == 1);
-    DrawBatteryStatus(graphics, rightEdge - tailWidth - 14.0f, 17.0f, percent, charging,
+    // 电池图标按文字的光学中心对齐：汉字/数字的墨迹中心比排版盒中心略高
+    DrawBatteryStatus(graphics, rightEdge - tailWidth - 16.0f, 15.5f, percent, charging,
                       hasBattery);
 }
 
