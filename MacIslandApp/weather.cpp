@@ -87,8 +87,15 @@ std::wstring HttpGetJson(const std::wstring& url) {
     if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(request, nullptr)) {
+        // 只解析 200 响应：错误页/重定向页不是 JSON，硬解析只会得到垃圾文本
+        DWORD statusCode = 0;
+        DWORD statusSize = sizeof(statusCode);
+        const bool okStatus = WinHttpQueryHeaders(
+            request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
+            WINHTTP_NO_HEADER_INDEX) && statusCode == 200;
         DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request, &available) && available > 0 &&
+        while (okStatus && WinHttpQueryDataAvailable(request, &available) && available > 0 &&
                response.size() < 1024 * 1024) {
             const DWORD readSize = static_cast<DWORD>(std::min<size_t>(
                 available, 1024 * 1024 - response.size()));
@@ -106,6 +113,55 @@ std::wstring HttpGetJson(const std::wstring& url) {
     return Utf8ToWide(response);
 }
 
+int HexDigit(wchar_t ch) {
+    if (ch >= L'0' && ch <= L'9') return ch - L'0';
+    if (ch >= L'a' && ch <= L'f') return ch - L'a' + 10;
+    if (ch >= L'A' && ch <= L'F') return ch - L'A' + 10;
+    return -1;
+}
+
+// 解码 JSON 字符串转义（\" \\ \/ \b \f \n \r \t \uXXXX）。
+// 目标是 UTF-16，🎮 这样的代理对会自然拼成两个码元。
+std::wstring DecodeJsonString(const std::wstring& raw) {
+    std::wstring result;
+    result.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const wchar_t ch = raw[i];
+        if (ch != L'\\' || i + 1 >= raw.size()) {
+            result.push_back(ch);
+            continue;
+        }
+        const wchar_t escape = raw[++i];
+        switch (escape) {
+        case L'"': result.push_back(L'"'); break;
+        case L'\\': result.push_back(L'\\'); break;
+        case L'/': result.push_back(L'/'); break;
+        case L'b': result.push_back(L'\b'); break;
+        case L'f': result.push_back(L'\f'); break;
+        case L'n': result.push_back(L'\n'); break;
+        case L'r': result.push_back(L'\r'); break;
+        case L't': result.push_back(L'\t'); break;
+        case L'u': {
+            if (i + 4 >= raw.size()) break;
+            int value = 0;
+            bool ok = true;
+            for (int digit = 0; digit < 4; ++digit) {
+                const int hex = HexDigit(raw[i + 1 + digit]);
+                if (hex < 0) { ok = false; break; }
+                value = value * 16 + hex;
+            }
+            if (ok) {
+                result.push_back(static_cast<wchar_t>(value));
+                i += 4;
+            }
+            break;
+        }
+        default: result.push_back(escape); break;
+        }
+    }
+    return result;
+}
+
 std::wstring JsonValue(const std::wstring& json, const std::wstring& key) {
     const std::wstring token = L"\"" + key + L"\"";
     size_t position = json.find(token);
@@ -115,8 +171,14 @@ std::wstring JsonValue(const std::wstring& json, const std::wstring& key) {
     position = json.find_first_not_of(L" \t\r\n", position + 1);
     if (position == std::wstring::npos) return L"";
     if (json[position] == L'"') {
-        const size_t end = json.find(L'"', position + 1);
-        return end == std::wstring::npos ? L"" : json.substr(position + 1, end - position - 1);
+        size_t end = position + 1;
+        while (end < json.size()) {
+            if (json[end] == L'\\') { end += 2; continue; }
+            if (json[end] == L'"') break;
+            ++end;
+        }
+        if (end >= json.size()) return L"";
+        return DecodeJsonString(json.substr(position + 1, end - position - 1));
     }
     const size_t end = json.find_first_of(L",}\r\n", position);
     return json.substr(position, end == std::wstring::npos ? end : end - position);
@@ -128,6 +190,7 @@ std::wstring WeatherDescription(int code) {
     if (code == 45 || code == 48) return L"有雾";
     if (code >= 51 && code <= 67) return L"小雨";
     if (code >= 71 && code <= 77) return L"降雪";
+    if (code == 85 || code == 86) return L"阵雪";
     if (code >= 80 && code <= 82) return L"阵雨";
     if (code >= 95) return L"雷雨";
     return L"天气已更新";

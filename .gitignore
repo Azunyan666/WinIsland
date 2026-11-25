@@ -29,4 +29,5 @@ MacIslandApp/.dsh-pilot/
 
 # 诊断日志
 MacIslandApp/dock-launch.log
+MacIslandApp/dock-launch.log.1
 MacIslandApp/launch-error.log

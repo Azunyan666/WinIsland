@@ -14,6 +14,9 @@
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <shldisp.h>
+#include <oleauto.h>
+#include <tlhelp32.h>
 #include <string>
 #include <vector>
 #include <cwchar>
@@ -30,6 +33,16 @@
 #include "weather.h"
 #include "icons.h"
 #include "macisland_types.h"
+#include "config.h"
+#include "ui_theme.h"
+#include "drawing.h"
+#include "dock_layout.h"
+#include "render_state.h"
+#include "render.h"
+#include "app_window.h"
+#include "app_dock.h"
+#include "layered_surface.h"
+#include "dock_popup.h"
 #include "media.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -48,10 +61,11 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "oleaut32.lib")
 
 using namespace Gdiplus;
 
-namespace {
+// 本文件的状态与辅助函数保持外部链接，供 render.cpp 共享（声明见 render_state.h）
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT_PTR kHoverPollTimerId = 3;
 constexpr UINT_PTR kAnimationTimerId = 4;
@@ -63,25 +77,8 @@ constexpr UINT kAutoCollapseDelayMs = 900;
 constexpr UINT kDockLongPressDelayMs = 350;
 constexpr UINT_PTR kDockDragPollTimerId = 6;
 constexpr UINT kDockDragPollMs = 16;
-constexpr UINT_PTR kDockPopupPollTimerId = 7;
-constexpr UINT kDockPopupPollMs = 60;
-constexpr int kDockPopupFolderWidth = 316;
-constexpr int kDockPopupStackWidth = 550;
-constexpr int kDockPopupArrowHeight = 18;
 constexpr UINT kAnimationFrameMs = 16;
 constexpr ULONGLONG kAnimationDurationMs = 260;
-constexpr int kCollapsedW = 232;
-constexpr int kCollapsedH = 34;  // 与顶部栏 kMenuBarH 等高，收起时读作"刘海"
-constexpr int kExpandedW = 460;
-constexpr int kExpandedH = 290;
-constexpr int kMenuBarH = 34;
-constexpr int kDefaultDockW = 530;
-constexpr int kDockH = 102;
-constexpr int kDockIconSize = 44;
-constexpr int kDockBackgroundY = 30;
-constexpr int kDockBackgroundH = 58;
-constexpr int kDockBaseY =
-    kDockBackgroundY + (kDockBackgroundH + kDockIconSize) / 2;
 constexpr UINT kMenuExit = 1001;
 constexpr UINT kGlassClear = 1101;
 constexpr UINT kGlassMedium = 1102;
@@ -123,59 +120,19 @@ constexpr UINT kScale125 = 1612;
 constexpr UINT kScale150 = 1613;
 constexpr UINT kScale175 = 1614;
 constexpr UINT kScale200 = 1615;
-constexpr int kDockEntrySpacing = 64;
-constexpr int kDockFolderDropRadius = 22;
-constexpr int kDockSpecialSpacing = 58;
-constexpr int kDockSpecialCount = 3;
-constexpr int kDockSpecialWidth = 194;
-
-// 三块组件（顶部栏 / 灵动岛 / Dock）共用同一套视觉规范：
-// 字号、圆角、颜色只在这里定义一次，避免再出现"一个组件一个样"。
-namespace ui {
-constexpr REAL TextTitle = 15.0f;
-constexpr REAL TextBody = 12.5f;
-constexpr REAL TextSmall = 11.0f;
-constexpr REAL TextTiny = 10.0f;
-constexpr REAL RadiusCard = 14.0f;
-constexpr REAL RadiusChip = 10.0f;
-
-inline Color TextPrimary() { return Color(248, 250, 252, 255); }
-inline Color TextSecondary() { return Color(204, 232, 238, 246); }
-inline Color TextTertiary() { return Color(142, 198, 206, 218); }
-inline Color Accent() { return Color(220, 137, 170, 255); }
-inline Color Glass(BYTE alpha) { return Color(alpha, 72, 83, 101); }
-}  // namespace ui
 
 // ---- DPI 缩放：布局一律用逻辑像素（96dpi 基准），只在窗口尺寸和画布上换算成物理像素 ----
 UINT g_uiDpi = 96;
 REAL g_uiScale = 1.0f;
-
-inline int ScalePx(int value) { return static_cast<int>(std::lround(value * g_uiScale)); }
-inline REAL ScaleF(REAL value) { return value * g_uiScale; }
-inline int UnscalePx(int value) {
-    return static_cast<int>(std::lround(value / g_uiScale));
-}
-
-enum class WindowKind : LONG_PTR { Island = 1, MenuBar = 2, Dock = 3, DockPopup = 4 };
-enum class IslandPage { Player, Clipboard, TempFiles };
-enum class DockSpecial { None = -1, Stack = 0, Downloads = 1, RecycleBin = 2 };
-enum class DockPopupType { None, Folder, Stack };
-
-
-struct DockPopupEntry {
-    std::wstring name;
-    std::wstring path;
-    Bitmap* icon = nullptr;
-    bool isFolder = false;
-    bool isDirectory = false;
-    std::vector<DockItem> children;
-};
+// 0 = 按分辨率自动；1 = settings.ini 固定档位；2 = 调试环境变量强制
+int g_uiScaleMode = 0;
+REAL g_uiScaleOverride = 0.0f;
+int g_uiScaleConfigured = 0;  // settings.ini 的 UiScale（0 = 自动），供菜单与保存使用
 
 
 HWND g_window = nullptr;
 HWND g_menuBar = nullptr;
 HWND g_dock = nullptr;
-HWND g_dockPopup = nullptr;
 ULONG_PTR g_gdiplusToken = 0;
 bool g_expanded = false;
 bool g_islandTemporarilyTopmost = false;
@@ -187,6 +144,7 @@ REAL g_animationFromProgress = 0.0f;
 REAL g_animationToProgress = 0.0f;
 ULONGLONG g_animationStartTick = 0;
 int g_menuBarHoverItem = -1;
+std::wstring g_lastMenuBarStatus;  // 顶部栏上次绘制时的状态串，避免每秒整屏重绘
 IslandPage g_islandPage = IslandPage::Player;
 bool g_islandPageChangedByUser = false;
 bool g_mediaWasPlaying = false;
@@ -203,15 +161,6 @@ bool g_dockDragging = false;
 // 自己记左键是否按住：这套环境里 GetAsyncKeyState(VK_LBUTTON) 恒为 0，
 // 长按判定和拖动轮询只能靠 DOWN/UP 消息推断。
 bool g_dockButtonHeld = false;
-// 应用文件夹弹层里的拖拽：source 是 g_dockPopupEntries 的下标
-bool g_popupDragging = false;
-int g_popupDragSource = -1;
-int g_popupDragTarget = -1;
-POINT g_popupDragPoint{};      // 弹层客户区坐标（逻辑像素），拖动时跟随鼠标
-POINT g_popupDragOrigin{};     // 按下时的起点，用于判定"是否构成拖拽"
-bool g_popupDragOutside = false;  // 拖到弹层之外（用于拖回 Dock）
-int g_popupDragDockX = -1;        // 拖拽时 Dock 客户区内的水平位置（逻辑像素）
-bool g_popupDragOverDock = false; // 光标在 Dock 区域上空（此时由 Dock 绘制拖动图标）
 int g_pendingFolderRename = -1;  // >=0 表示刚合并出新文件夹，松手后要弹命名框
 DWORD64 g_prevIdle = 0;
 DWORD64 g_prevKernel = 0;
@@ -225,31 +174,17 @@ ULONGLONG g_lastNetworkIn = 0;
 ULONGLONG g_lastNetworkOut = 0;
 ULONGLONG g_networkInPerSecond = 0;
 ULONGLONG g_networkOutPerSecond = 0;
-bool g_hasWifiAdapter = false;
+bool g_hasNetworkAdapter = false;
 std::vector<DockItem> g_dockItems;
 std::vector<Bitmap*> g_dockIcons;
 Bitmap* g_downloadsIcon = nullptr;
 Bitmap* g_recycleBinIcon = nullptr;
 std::wstring g_downloadsPath;
-DockPopupType g_dockPopupType = DockPopupType::None;
-std::wstring g_dockPopupTitle;
-std::vector<DockPopupEntry> g_dockPopupEntries;
-std::vector<DockItem> g_dockPopupFolderContents;
-std::vector<std::pair<std::wstring, std::vector<DockItem>>> g_dockPopupFolderTrail;
-std::vector<RECT> g_dockPopupEntryRects;
-RECT g_dockPopupFooterRect{};
-RECT g_dockPopupMoreRect{};
-int g_dockPopupWidth = 0;
-int g_dockPopupHeight = 0;
-int g_dockPopupAnchorX = 0;
-int g_dockPopupArrowX = 0;
-int g_dockPopupPage = 0;
-int g_dockPopupHoverIndex = -1;
-bool g_dockPopupOpenDownloadsHover = false;
-int g_dockPopupFolderIndex = -1;  // 弹层当前展示的是 Dock 上第几个文件夹（用于点标题重命名）
 Bitmap* g_albumArt = nullptr;
 std::vector<std::wstring> g_tempFiles;
-std::wstring g_clipboardText;
+std::wstring g_clipboardText;     // 面板里显示的预览（超长会截断）
+std::wstring g_clipboardFull;     // 完整文本，供"复制当前内容"使用
+bool g_clipboardHasText = false;
 std::wstring g_trackTitle;
 std::wstring g_trackArtist;
 std::wstring g_trackAlbum;
@@ -265,25 +200,15 @@ ULONGLONG g_lastWeatherUpdate = 0;
 std::atomic<bool> g_weatherBusy = false;
 std::atomic<bool> g_shuttingDown = false;
 
-void Render(HWND window, WindowKind kind);
-void RenderDockPopup(HWND window);
-void CloseDockPopup();
-void OpenDockFolderPopup(int folderIndex, int anchorX);
-void OpenDockStackPopup();
-void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, REAL radius);
-void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,
-              REAL height, REAL size, Color color, StringAlignment alignment,
-              bool bold = false, bool wrap = false);
 void StartIslandMorph(bool expand);
-void UpdateWindowPosition(HWND window, WindowKind kind);
 std::wstring PromptFolderName(HWND owner, const std::wstring& current);
 void ShowHelpWindow(HWND owner);
 
 // 根据屏幕分辨率估算额外的界面缩放系数。
 // 注意：返回的是"在系统 DPI 之外再乘多少"，所以这里比较的是逻辑分辨率
 // （物理像素 / 系统 DPI 缩放）。调用方会用 g_uiScale *= 结果。
-REAL ComputeAutoUiScale() {
-    HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+REAL ComputeAutoUiScale(HMONITOR monitor = nullptr) {
+    if (!monitor) monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{ sizeof(info) };
     if (!monitor || !GetMonitorInfoW(monitor, &info)) return 1.0f;
     const int physicalHeight = info.rcMonitor.bottom - info.rcMonitor.top;
@@ -305,48 +230,49 @@ REAL ComputeAutoUiScale() {
     return std::clamp(static_cast<REAL>(percent) / 100.0f, 1.0f, 1.6f);
 }
 
-std::wstring SettingsFile() {
+// 按给定 DPI（及所在显示器）重算全局缩放。窗口跨显示器时由 WM_DPICHANGED 调用。
+void RecomputeUiScale(UINT dpi, HMONITOR monitor = nullptr) {
+    g_uiDpi = dpi ? dpi : 96;
+    if (g_uiScaleMode != 0) {
+        g_uiScale = g_uiScaleOverride;
+        return;
+    }
+    g_uiScale = static_cast<REAL>(g_uiDpi) / 96.0f;
+    g_uiScale *= ComputeAutoUiScale(monitor);
+}
+
+std::wstring ExecutableDirectory() {
     wchar_t executable[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) return L"";
-    std::wstring path(executable, length);
-    const size_t separator = path.find_last_of(L"\\/");
+    std::wstring directory(executable, length);
+    const size_t separator = directory.find_last_of(L"\\/");
     if (separator == std::wstring::npos) return L"";
-    path.resize(separator + 1);
-    path += L"settings.ini";
-    return path;
+    directory.resize(separator + 1);
+    return directory;
 }
 
-void SaveSettings();
+// 配置读写统一走 config.cpp；这里保留同名薄封装，调用方仍按 UI 全局变量使用
+void SaveSettings() {
+    cfg::Settings settings;
+    settings.glass = g_glassLevel;
+    settings.fisheye = g_fisheyeLevel;
+    settings.autoLocation = g_weatherAutoLocation;
+    settings.city = g_weatherCity;
+    settings.uiScale = g_uiScaleConfigured;
+    cfg::SaveSettings(settings);
+}
 
 void LoadSettings() {
-    const std::wstring path = SettingsFile();
-    if (path.empty()) return;
-    const bool hadSettings = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    g_glassLevel = std::clamp<int>(GetPrivateProfileIntW(L"Appearance", L"Glass", 0, path.c_str()), 0, 2);
-    g_fisheyeLevel = std::clamp<int>(GetPrivateProfileIntW(L"Dock", L"Fisheye", 2, path.c_str()), 0, 2);
-    wchar_t city[128]{};
-    GetPrivateProfileStringW(L"Weather", L"City", L"", city,
-                             static_cast<DWORD>(std::size(city)), path.c_str());
-    g_weatherCity = city;
-    g_weatherAutoLocation = GetPrivateProfileIntW(L"Weather", L"AutoLocation", 1,
-                                                     path.c_str()) != 0;
+    const cfg::Settings settings = cfg::LoadSettings();
+    g_glassLevel = std::clamp(settings.glass, 0, 2);
+    g_fisheyeLevel = std::clamp(settings.fisheye, 0, 2);
+    g_weatherCity = settings.city;
+    g_weatherAutoLocation = settings.autoLocation;
+    g_uiScaleConfigured = settings.uiScale;
     if (!g_weatherCity.empty()) g_weatherText = g_weatherCity + L"  正在获取天气…";
     else if (g_weatherAutoLocation) g_weatherText = L"正在自动定位天气…";
-    if (!hadSettings) SaveSettings();
-}
-
-void SaveSettings() {
-    const std::wstring path = SettingsFile();
-    if (path.empty()) return;
-    wchar_t value[8]{};
-    swprintf_s(value, L"%d", g_glassLevel);
-    WritePrivateProfileStringW(L"Appearance", L"Glass", value, path.c_str());
-    swprintf_s(value, L"%d", g_fisheyeLevel);
-    WritePrivateProfileStringW(L"Dock", L"Fisheye", value, path.c_str());
-    WritePrivateProfileStringW(L"Weather", L"City", g_weatherCity.c_str(), path.c_str());
-    swprintf_s(value, L"%d", g_weatherAutoLocation ? 1 : 0);
-    WritePrivateProfileStringW(L"Weather", L"AutoLocation", value, path.c_str());
+    if (!settings.existed) SaveSettings();
 }
 
 
@@ -367,29 +293,34 @@ void SendMediaCommandAsync(int command) {
 void UpdateClipboardText() {
     if (!OpenClipboard(g_window)) return;
     std::wstring text;
+    bool hasText = false;
     if (HANDLE clipboardData = GetClipboardData(CF_UNICODETEXT)) {
         const auto* value = static_cast<const wchar_t*>(GlobalLock(clipboardData));
         if (value) {
             text.assign(value);
             GlobalUnlock(clipboardData);
-            if (text.size() > 700) {
-                text.resize(700);
-                text += L"…";
-            }
+            hasText = !text.empty();
         }
     }
-    if (text.empty()) {
+    if (!hasText) {
         if (IsClipboardFormatAvailable(CF_HDROP)) text = L"剪贴板包含文件";
         else if (IsClipboardFormatAvailable(CF_BITMAP)) text = L"剪贴板包含图片";
         else text = L"剪贴板为空或内容格式暂不支持";
     }
     CloseClipboard();
+    g_clipboardHasText = hasText;
+    g_clipboardFull = hasText ? text : L"";
+    // 截断只用于显示；"复制当前内容"必须复制完整原文，否则会把用户剪贴板改短
+    if (text.size() > 700) {
+        text.resize(700);
+        text += L"…";
+    }
     g_clipboardText = std::move(text);
 }
 
 void CopyClipboardText() {
-    if (g_clipboardText.empty()) return;
-    const SIZE_T bytes = (g_clipboardText.size() + 1) * sizeof(wchar_t);
+    if (!g_clipboardHasText || g_clipboardFull.empty()) return;
+    const SIZE_T bytes = (g_clipboardFull.size() + 1) * sizeof(wchar_t);
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (!memory) return;
     auto* destination = static_cast<wchar_t*>(GlobalLock(memory));
@@ -397,7 +328,7 @@ void CopyClipboardText() {
         GlobalFree(memory);
         return;
     }
-    memcpy(destination, g_clipboardText.c_str(), bytes);
+    memcpy(destination, g_clipboardFull.c_str(), bytes);
     GlobalUnlock(memory);
     if (!OpenClipboard(g_window)) {
         GlobalFree(memory);
@@ -439,113 +370,6 @@ void RefreshTempFiles() {
     g_lastTempUpdate = GetTickCount64();
 }
 
-// 岛内统一卡片：标题 / 大号主值 / 小号补充，可选一条进度条。
-// 三张卡共用同一套层级与配色，靠字号和透明度区分，不再一卡一色。
-void DrawIslandCard(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
-                    const std::wstring& title, const std::wstring& value,
-                    const std::wstring& detail, int progress) {
-    GraphicsPath card;
-    AddRoundRect(card, x, y, width, height, 14.0f);
-    SolidBrush background(Color(26, 255, 255, 255));
-    graphics.FillPath(&background, &card);
-
-    DrawText(graphics, title, x + 13, y + 9, width - 26, 16, 10.5f,
-             Color(148, 255, 255, 255), StringAlignmentNear);
-    DrawText(graphics, value, x + 13, y + 27, width - 26, 30, 20,
-             ui::TextPrimary(), StringAlignmentNear, true);
-    if (!detail.empty()) {
-        DrawText(graphics, detail, x + 13, y + 59, width - 26, 15, 10.5f,
-                 Color(140, 236, 242, 248), StringAlignmentNear);
-    }
-    if (progress >= 0) {
-        const REAL barY = y + height - 15.0f;
-        GraphicsPath track;
-        AddRoundRect(track, x + 13, barY, width - 26, 4.0f, 2.0f);
-        SolidBrush trackBrush(Color(30, 255, 255, 255));
-        graphics.FillPath(&trackBrush, &track);
-        const int percent = std::clamp(progress, 0, 100);
-        if (percent > 0) {
-            const REAL fillWidth = std::max(4.0f, (width - 26) * percent / 100.0f);
-            GraphicsPath bar;
-            AddRoundRect(bar, x + 13, barY, fillWidth, 4.0f, 2.0f);
-            SolidBrush fillBrush(Color(220, 137, 170, 255));
-            graphics.FillPath(&fillBrush, &bar);
-        }
-    }
-}
-
-// 胶囊按钮：岛内"复制当前内容""打开临时文件夹"这类动作统一成这个形状
-void DrawPillButton(Graphics& graphics, REAL x, REAL y, REAL width, REAL height,
-                    const std::wstring& label) {
-    GraphicsPath pill;
-    AddRoundRect(pill, x, y, width, height, height / 2.0f);
-    SolidBrush fill(Color(34, 255, 255, 255));
-    graphics.FillPath(&fill, &pill);
-    DrawText(graphics, label, x, y, width, height, 10.5f,
-             Color(238, 246, 250, 255), StringAlignmentCenter);
-}
-
-// Dock 悬停气泡：应用图标和右侧固定项共用同一个画法（原来有两份一模一样的代码）。
-// 宽度按文字实测宽度自适应，长应用名不会再被折成两行压到图标上。
-void DrawDockTooltip(Graphics& graphics, REAL centerX, const std::wstring& text) {
-    constexpr REAL tooltipHeight = 22.0f;
-    FontFamily family(L"Segoe UI");
-    Font font(&family, ui::TextSmall, FontStyleRegular, UnitPixel);
-    StringFormat measureFormat;
-    measureFormat.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
-    RectF measured;
-    graphics.MeasureString(text.c_str(), static_cast<INT>(text.size()), &font,
-                           RectF(0.0f, 0.0f, 1000.0f, tooltipHeight), &measureFormat, &measured);
-    const REAL tooltipWidth = std::clamp(measured.Width + 26.0f, 78.0f, 260.0f);
-
-    GraphicsPath pill;
-    AddRoundRect(pill, centerX - tooltipWidth / 2.0f, 0.0f,
-                 tooltipWidth, tooltipHeight, tooltipHeight / 2.0f);
-    SolidBrush fill(Color(198, 20, 24, 32));
-    graphics.FillPath(&fill, &pill);
-    DrawText(graphics, text, centerX - tooltipWidth / 2.0f + 8.0f, 0.0f,
-             tooltipWidth - 16.0f, tooltipHeight, ui::TextSmall, ui::TextPrimary(),
-             StringAlignmentCenter);
-}
-
-// 用路径画播放控件，替掉 "|◀ ▶ ▶|" 这种字形拼出来的假图标。kind: 0 上一首 / 1 播放暂停 / 2 下一首
-void DrawMediaControl(Graphics& graphics, REAL centerX, REAL centerY, int kind, bool playing) {
-    SolidBrush ink(Color(246, 252, 254, 255));
-    if (kind == 1) {
-        if (playing) {
-            GraphicsPath left;
-            AddRoundRect(left, centerX - 6.0f, centerY - 8.0f, 4.0f, 16.0f, 1.5f);
-            graphics.FillPath(&ink, &left);
-            GraphicsPath right;
-            AddRoundRect(right, centerX + 2.0f, centerY - 8.0f, 4.0f, 16.0f, 1.5f);
-            graphics.FillPath(&ink, &right);
-        } else {
-            PointF points[3]{
-                PointF(centerX + 5.5f, centerY),
-                PointF(centerX - 5.5f, centerY - 8.0f),
-                PointF(centerX - 5.5f, centerY + 8.0f)};
-            GraphicsPath triangle;
-            triangle.AddPolygon(points, 3);
-            graphics.FillPath(&ink, &triangle);
-        }
-        return;
-    }
-    const REAL direction = kind == 0 ? -1.0f : 1.0f;
-    const REAL tipX = centerX + direction * 5.5f;
-    const REAL baseX = centerX - direction * 6.0f;
-    PointF points[3]{
-        PointF(tipX, centerY),
-        PointF(baseX, centerY - 7.5f),
-        PointF(baseX, centerY + 7.5f)};
-    GraphicsPath triangle;
-    triangle.AddPolygon(points, 3);
-    graphics.FillPath(&ink, &triangle);
-    GraphicsPath stop;
-    AddRoundRect(stop, direction > 0 ? centerX + 5.5f : centerX - 8.0f,
-                 centerY - 7.0f, 2.5f, 14.0f, 1.0f);
-    graphics.FillPath(&ink, &stop);
-}
-
 void FetchWeatherAsync() {
     if ((!g_weatherAutoLocation && g_weatherCity.empty()) || g_weatherBusy.exchange(true)) return;
     const std::wstring city = g_weatherCity;
@@ -564,13 +388,6 @@ void FetchWeatherAsync() {
 }
 
 
-std::wstring DockConfigFile() {
-    const std::wstring settings = SettingsFile();
-    if (settings.empty()) return L"";
-    const size_t separator = settings.find_last_of(L"\\/");
-    return settings.substr(0, separator + 1) + L"dock.ini";
-}
-
 std::vector<DockItem> DefaultDockItems() {
     return {
         { L"文件", L"explorer.exe", L"explorer.exe", Color(255, 251, 189, 62), L'F' },
@@ -583,106 +400,90 @@ std::vector<DockItem> DefaultDockItems() {
     };
 }
 
-std::wstring ReadIniString(const wchar_t* section, const wchar_t* key,
-                           const std::wstring& path) {
-    wchar_t value[32768]{};
-    GetPrivateProfileStringW(section, key, L"", value,
-                             static_cast<DWORD>(std::size(value)), path.c_str());
-    return value;
+void SaveDockItems() {
+    cfg::SaveDockItems(g_dockItems);
 }
 
-void SaveDockItems() {
-    const std::wstring path = DockConfigFile();
-    if (path.empty()) return;
-    // 先写临时文件再整体替换：否则删应用/解散文件夹后，旧的 [AppN] 段和
-    // Child* 键会留在 ini 里（只写不清），文件越用越脏。
-    const std::wstring temp = path + L".tmp";
-    DeleteFileW(temp.c_str());
-    wchar_t value[16]{};
-    swprintf_s(value, L"%zu", g_dockItems.size());
-    WritePrivateProfileStringW(L"Dock", L"Count", value, temp.c_str());
-    for (size_t i = 0; i < g_dockItems.size(); ++i) {
-        wchar_t section[32]{};
-        swprintf_s(section, L"App%zu", i);
-        WritePrivateProfileStringW(section, L"Type",
-            g_dockItems[i].type == DockEntryType::Folder ? L"Folder" : L"Application",
-            temp.c_str());
-        WritePrivateProfileStringW(section, L"Name", g_dockItems[i].name.c_str(), temp.c_str());
-        WritePrivateProfileStringW(section, L"Command", g_dockItems[i].command.c_str(), temp.c_str());
-        WritePrivateProfileStringW(section, L"Icon", g_dockItems[i].iconFile.c_str(), temp.c_str());
-        swprintf_s(value, L"%zu", g_dockItems[i].children.size());
-        WritePrivateProfileStringW(section, L"ChildCount", value, temp.c_str());
-        for (size_t child = 0; child < g_dockItems[i].children.size(); ++child) {
-            wchar_t key[48]{};
-            swprintf_s(key, L"Child%zuName", child);
-            WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].name.c_str(), temp.c_str());
-            swprintf_s(key, L"Child%zuCommand", child);
-            WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].command.c_str(), temp.c_str());
-            swprintf_s(key, L"Child%zuIcon", child);
-            WritePrivateProfileStringW(section, key,
-                g_dockItems[i].children[child].iconFile.c_str(), temp.c_str());
+void LogLaunch(const wchar_t* format, ...);
+
+// 在目录（含最多两层子目录）里按文件名查找快捷方式
+bool FindShortcutInDirectory(const std::wstring& directory, const std::wstring& fileName,
+                             std::wstring& found, int depth) {
+    const std::wstring candidate = directory + L"\\" + fileName;
+    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        found = candidate;
+        return true;
+    }
+    if (depth <= 0) return false;
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((directory + L"\\*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return false;
+    bool result = false;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+        if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) continue;
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN)) continue;
+        if (FindShortcutInDirectory(directory + L"\\" + data.cFileName, fileName, found,
+                                    depth - 1)) {
+            result = true;
+            break;
         }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return result;
+}
+
+// 快捷方式被移动后，到桌面 / 公共桌面按文件名找回
+std::wstring FindShortcutOnDesktop(const std::wstring& fileName) {
+    const KNOWNFOLDERID* folders[] = { &FOLDERID_Desktop, &FOLDERID_PublicDesktop };
+    for (const KNOWNFOLDERID* id : folders) {
+        PWSTR raw = nullptr;
+        if (FAILED(SHGetKnownFolderPath(*id, KF_FLAG_DEFAULT, nullptr, &raw)) || !raw) continue;
+        const std::wstring directory = raw;
+        CoTaskMemFree(raw);
+        std::wstring found;
+        if (FindShortcutInDirectory(directory, fileName, found, 2)) return found;
     }
-    if (!MoveFileExW(temp.c_str(), path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temp.c_str());
+    return L"";
+}
+
+// 配置里记录的快捷方式已不存在时，按文件名在桌面找回并回写
+void RelocateMissingShortcuts() {
+    bool changed = false;
+    auto fix = [&](DockItem& item) {
+        if (item.type == DockEntryType::Folder) return;
+        if (item.command.size() <= 4 ||
+            _wcsicmp(item.command.c_str() + item.command.size() - 4, L".lnk") != 0) {
+            return;
+        }
+        if (GetFileAttributesW(item.command.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+        const size_t slash = item.command.find_last_of(L"\\/");
+        const std::wstring name =
+            slash == std::wstring::npos ? item.command : item.command.substr(slash + 1);
+        const std::wstring relocated = FindShortcutOnDesktop(name);
+        if (relocated.empty()) return;
+        LogLaunch(L"relocate [%ls] -> [%ls]", item.command.c_str(), relocated.c_str());
+        item.command = relocated;
+        if (item.iconFile.size() > 4 &&
+            _wcsicmp(item.iconFile.c_str() + item.iconFile.size() - 4, L".lnk") == 0) {
+            item.iconFile = relocated;
+        }
+        changed = true;
+    };
+    for (DockItem& item : g_dockItems) {
+        fix(item);
+        for (DockItem& child : item.children) fix(child);
     }
+    if (changed) SaveDockItems();
 }
 
 void LoadDockItems() {
-    g_dockItems.clear();
-    const std::wstring path = DockConfigFile();
-    const int count = path.empty() ? 0 :
-        std::clamp<int>(GetPrivateProfileIntW(L"Dock", L"Count", 0, path.c_str()), 0, 64);
-
-    for (int i = 0; i < count; ++i) {
-        wchar_t section[32]{};
-        swprintf_s(section, L"App%d", i);
-        std::wstring name = ReadIniString(section, L"Name", path);
-        std::wstring command = ReadIniString(section, L"Command", path);
-        std::wstring icon = ReadIniString(section, L"Icon", path);
-        const std::wstring type = ReadIniString(section, L"Type", path);
-        if (type == L"Folder") {
-            const int childCount = std::clamp<int>(GetPrivateProfileIntW(
-                section, L"ChildCount", 0, path.c_str()), 0, 32);
-            DockItem folder{
-                name.empty() ? L"文件夹" : name, L"", L"", Color(255, 98, 133, 180), L'F',
-                DockEntryType::Folder, {}
-            };
-            for (int child = 0; child < childCount; ++child) {
-                wchar_t key[48]{};
-                swprintf_s(key, L"Child%dName", child);
-                std::wstring childName = ReadIniString(section, key, path);
-                swprintf_s(key, L"Child%dCommand", child);
-                std::wstring childCommand = ReadIniString(section, key, path);
-                swprintf_s(key, L"Child%dIcon", child);
-                std::wstring childIcon = ReadIniString(section, key, path);
-                if (childCommand.empty()) continue;
-                if (childName.empty()) childName = L"应用";
-                if (childIcon.empty()) childIcon = childCommand;
-                folder.children.push_back({
-                    childName, childCommand, childIcon, Color(255, 76, 98, 128),
-                    childName.front()
-                });
-            }
-            if (folder.children.size() >= 2) g_dockItems.push_back(std::move(folder));
-            else if (folder.children.size() == 1) g_dockItems.push_back(folder.children.front());
-            continue;
-        }
-        if (command.empty()) continue;
-        if (name.empty()) name = L"应用";
-        if (icon.empty()) icon = command;
-        const wchar_t glyph = name.empty() ? L'A' : name.front();
-        g_dockItems.push_back({
-            name, command, icon, Color(255, 76, 98, 128), glyph
-        });
-    }
-
+    g_dockItems = cfg::LoadDockItems();
     if (g_dockItems.empty()) {
         g_dockItems = DefaultDockItems();
         SaveDockItems();
+    } else {
+        RelocateMissingShortcuts();
     }
 }
 
@@ -766,75 +567,11 @@ void ReleaseDockIcons() {
     g_recycleBinIcon = nullptr;
 }
 
-// ---- 分层窗口的 DIB 复用：原来每次 Render 都要 GetDC/CreateCompatibleDC/
-// CreateDIBSection/DeleteObject 一遍，动画期间每秒几十次。尺寸不变时复用同一块。
-struct LayeredSurface {
-    HDC screen = nullptr;
-    HDC memory = nullptr;
-    HBITMAP dib = nullptr;
-    HGDIOBJ previous = nullptr;
-    void* bits = nullptr;
-    int width = 0;
-    int height = 0;
-
-    bool Ensure(int w, int h) {
-        // 只增不减：岛的 Morph 动画每帧尺寸都在变，按当前尺寸重建等于没复用。
-        // 分配够大之后，小窗口只用到左上角，交给 UpdateLayeredWindow 的 prcSize 裁。
-        if (memory && dib && bits && width >= w && height >= h) return true;
-        Release();
-        const int allocWidth = std::max(w, width);
-        const int allocHeight = std::max(h, height);
-        screen = GetDC(nullptr);
-        if (!screen) return false;
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        info.bmiHeader.biWidth = allocWidth;
-        info.bmiHeader.biHeight = -allocHeight;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        memory = CreateCompatibleDC(screen);
-        dib = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!memory || !dib || !bits) {
-            Release();
-            return false;
-        }
-        previous = SelectObject(memory, dib);
-        width = allocWidth;
-        height = allocHeight;
-        return true;
-    }
-
-    void Release() {
-        if (memory && previous) SelectObject(memory, previous);
-        if (dib) DeleteObject(dib);
-        if (memory) DeleteDC(memory);
-        if (screen) ReleaseDC(nullptr, screen);
-        screen = nullptr;
-        memory = nullptr;
-        dib = nullptr;
-        previous = nullptr;
-        bits = nullptr;
-        width = 0;
-        height = 0;
-    }
-};
-
 LayeredSurface g_layeredSurface;
 
 void ReloadDockIcons() {
     ReleaseDockIcons();
     LoadDockIcons();
-}
-
-void DrawWindowsLogo(Graphics& graphics, REAL x, REAL y, REAL size, Color color) {
-    const REAL gap = 2.0f;
-    const REAL pane = (size - gap) / 2.0f;
-    SolidBrush brush(color);
-    graphics.FillRectangle(&brush, x, y, pane, pane);
-    graphics.FillRectangle(&brush, x + pane + gap, y, pane, pane);
-    graphics.FillRectangle(&brush, x, y + pane + gap, pane, pane);
-    graphics.FillRectangle(&brush, x + pane + gap, y + pane + gap, pane, pane);
 }
 
 BYTE GlassOpacity() {
@@ -881,35 +618,50 @@ void UpdateSystemStats() {
     MIB_IF_TABLE2* interfaces = nullptr;
     ULONGLONG wifiIn = 0;
     ULONGLONG wifiOut = 0;
+    ULONGLONG anyIn = 0;
+    ULONGLONG anyOut = 0;
     bool wifiFound = false;
+    bool networkFound = false;
     if (GetIfTable2(&interfaces) == NO_ERROR && interfaces) {
         for (ULONG i = 0; i < interfaces->NumEntries; ++i) {
             const MIB_IF_ROW2& row = interfaces->Table[i];
-            if (row.Type != IF_TYPE_IEEE80211 || row.OperStatus != IfOperStatusUp) continue;
-            wifiFound = true;
-            wifiIn += row.InOctets;
-            wifiOut += row.OutOctets;
+            if (row.OperStatus != IfOperStatusUp) continue;
+            // 只统计物理网卡：排除回环、隧道和虚拟网卡，避免 VPN/虚拟机流量重复计数
+            if (!row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
+            if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) continue;
+            networkFound = true;
+            anyIn += row.InOctets;
+            anyOut += row.OutOctets;
+            if (row.Type == IF_TYPE_IEEE80211) {
+                wifiFound = true;
+                wifiIn += row.InOctets;
+                wifiOut += row.OutOctets;
+            }
         }
         FreeMibTable(interfaces);
     }
 
-    g_hasWifiAdapter = wifiFound;
-    if (!wifiFound) {
+    // 有 Wi-Fi 时显示 Wi-Fi；纯有线环境回退到全部物理网卡，避免显示"网络未连接"
+    const ULONGLONG sampledIn = wifiFound ? wifiIn : anyIn;
+    const ULONGLONG sampledOut = wifiFound ? wifiOut : anyOut;
+    const bool networkUp = wifiFound || networkFound;
+    g_hasNetworkAdapter = networkUp;
+    if (!networkUp) {
         g_networkInPerSecond = 0;
         g_networkOutPerSecond = 0;
         g_lastNetworkUpdate = now;
     } else if (g_lastNetworkUpdate != 0 && now > g_lastNetworkUpdate &&
-               wifiIn >= g_lastNetworkIn && wifiOut >= g_lastNetworkOut) {
+               sampledIn >= g_lastNetworkIn && sampledOut >= g_lastNetworkOut) {
         const ULONGLONG elapsed = now - g_lastNetworkUpdate;
-        g_networkInPerSecond = (wifiIn - g_lastNetworkIn) * 1000 / elapsed;
-        g_networkOutPerSecond = (wifiOut - g_lastNetworkOut) * 1000 / elapsed;
+        g_networkInPerSecond = (sampledIn - g_lastNetworkIn) * 1000 / elapsed;
+        g_networkOutPerSecond = (sampledOut - g_lastNetworkOut) * 1000 / elapsed;
     } else {
         g_networkInPerSecond = 0;
         g_networkOutPerSecond = 0;
     }
-    if (wifiFound) {
-        g_lastNetworkIn = wifiIn;
-        g_lastNetworkOut = wifiOut;
+    if (networkUp) {
+        g_lastNetworkIn = sampledIn;
+        g_lastNetworkOut = sampledOut;
         g_lastNetworkUpdate = now;
     }
 }
@@ -939,125 +691,28 @@ std::wstring MemoryDetailText() {
     return text;
 }
 
-void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, REAL radius) {
-    const REAL d = radius * 2.0f;
-    path.AddArc(x, y, d, d, 180.0f, 90.0f);
-    path.AddArc(x + width - d, y, d, d, 270.0f, 90.0f);
-    path.AddArc(x + width - d, y + height - d, d, d, 0.0f, 90.0f);
-    path.AddArc(x, y + height - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
-}
-
-// ---- 字体/格式缓存：DrawText 每帧被调用几十次，原来每次都要新建
-// FontFamily/Font/SolidBrush/StringFormat，动画期间每秒上千次 GDI+ 对象创建。
-// 字体只有少数几档字号+粗细，格式只有 alignment×wrap 四种组合，全部缓存起来。
-struct TextStyleCache {
-    std::map<int, std::unique_ptr<Font>> fonts;            // key = 字号*4 + 粗体位
-    std::map<int, std::unique_ptr<StringFormat>> formats;  // key = alignment*2 + wrap
-    std::unique_ptr<FontFamily> family;
-
-    FontFamily* GetFamily() {
-        if (!family) family = std::make_unique<FontFamily>(L"Segoe UI");
-        return family.get();
-    }
-
-    Font* GetFont(REAL size, bool bold) {
-        const int key = static_cast<int>(std::lround(size * 4.0f)) * 2 + (bold ? 1 : 0);
-        auto found = fonts.find(key);
-        if (found != fonts.end()) return found->second.get();
-        auto font = std::make_unique<Font>(GetFamily(), size,
-                                           bold ? FontStyleBold : FontStyleRegular, UnitPixel);
-        Font* raw = font.get();
-        fonts.emplace(key, std::move(font));
-        return raw;
-    }
-
-    StringFormat* GetFormat(StringAlignment alignment, bool wrap) {
-        const int key = static_cast<int>(alignment) * 2 + (wrap ? 1 : 0);
-        auto found = formats.find(key);
-        if (found != formats.end()) return found->second.get();
-        auto format = std::make_unique<StringFormat>();
-        format->SetAlignment(alignment);
-        format->SetLineAlignment(StringAlignmentCenter);
-        format->SetTrimming(StringTrimmingEllipsisCharacter);
-        // 默认单行：不关换行的话，长标题会折成第二行并压出边框
-        if (!wrap) format->SetFormatFlags(StringFormatFlagsNoWrap);
-        StringFormat* raw = format.get();
-        formats.emplace(key, std::move(format));
-        return raw;
-    }
-
-    // GDI+ 对象必须在 GdiplusShutdown 之前释放
-    void Clear() {
-        fonts.clear();
-        formats.clear();
-        family.reset();
-    }
-};
-
-TextStyleCache g_textCache;
-
-void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,
-              REAL height, REAL size, Color color, StringAlignment alignment,
-              bool bold, bool wrap) {
-    Font* font = g_textCache.GetFont(size, bold);
-    StringFormat* format = g_textCache.GetFormat(alignment, wrap);
-    if (!font || !format) return;
-    SolidBrush brush(color);
-    RectF bounds(x, y, width, height);
-    graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), font, bounds, format, &brush);
-}
-
+// 布局计算在 dock_layout.cpp；这里保留绑定运行时状态的薄封装
 REAL DockItemCenter(int index);
 
-int DockLeftSectionWidth() {
-    return std::max(320, static_cast<int>(g_dockItems.size()) * kDockEntrySpacing + 40);
-}
+int DockLeftSectionWidth() { return ::DockLeftSectionWidth(g_dockItems.size()); }
+
+int DockWidth() { return ::DockWidth(g_dockItems.size()); }
+
+REAL DockItemCenter(int index) { return ::DockItemCenter(g_dockItems.size(), index); }
 
 REAL DockItemScale(int index) {
-    if (g_fisheyeLevel == 0 || g_dockHoverX < 0) return 1.0f;
-    const REAL center = DockItemCenter(index);
-    const REAL distance = std::abs(static_cast<REAL>(g_dockHoverX) - center) / 64.0f;
-    const REAL influence = std::max(0.0f, 1.0f - distance / (g_fisheyeLevel == 1 ? 2.8f : 2.1f));
-    return 1.0f + influence * (g_fisheyeLevel == 1 ? 0.28f : 0.55f);
-}
-
-int DockWidth() {
-    return std::max(kDefaultDockW, DockLeftSectionWidth() + kDockSpecialWidth);
-}
-
-REAL DockItemCenter(int index) {
-    const size_t count = g_dockItems.size();
-    const REAL span = count > 1 ? static_cast<REAL>(count - 1) * 64.0f : 0.0f;
-    return (static_cast<REAL>(DockLeftSectionWidth()) - span) / 2.0f +
-           static_cast<REAL>(index) * kDockEntrySpacing;
+    return ::DockItemScale(g_fisheyeLevel, g_dockHoverX, g_dockItems.size(), index);
 }
 
 REAL DockSpecialCenter(DockSpecial special) {
-    return static_cast<REAL>(DockLeftSectionWidth()) + 34.0f +
-           static_cast<int>(special) * kDockSpecialSpacing;
+    return ::DockSpecialCenter(g_dockItems.size(), special);
 }
 
-DockSpecial DockSpecialAtX(int x) {
-    for (int index = 0; index < kDockSpecialCount; ++index) {
-        const auto special = static_cast<DockSpecial>(index);
-        if (std::abs(static_cast<REAL>(x) - DockSpecialCenter(special)) <= 26.0f) return special;
-    }
-    return DockSpecial::None;
-}
+DockSpecial DockSpecialAtX(int x) { return ::DockSpecialAtX(g_dockItems.size(), x); }
 
-int DockEntryAtX(int x) {
-    if (g_dockItems.empty() || x >= DockLeftSectionWidth()) return -1;
-    const int index = static_cast<int>(std::round(
-        (static_cast<REAL>(x) - DockItemCenter(0)) / kDockEntrySpacing));
-    if (index < 0 || index >= static_cast<int>(g_dockItems.size())) return -1;
-    return std::abs(static_cast<REAL>(x) - DockItemCenter(index)) <= 34.0f ? index : -1;
-}
+int DockEntryAtX(int x) { return ::DockEntryAtX(g_dockItems.size(), x); }
 
-int HoveredDockIndex() {
-    if (g_dockHoverX < 0) return -1;
-    return DockEntryAtX(g_dockHoverX);
-}
+int HoveredDockIndex() { return ::HoveredDockIndex(g_dockItems.size(), g_dockHoverX); }
 
 DockItem MakeDockFolder(std::wstring name, std::vector<DockItem> children) {
     if (name.empty()) name = L"应用文件夹";
@@ -1073,7 +728,14 @@ void ReorderDockItem(int source, int target) {
     g_dockItems.erase(g_dockItems.begin() + source);
     target = std::clamp(target, 0, static_cast<int>(g_dockItems.size()));
     g_dockItems.insert(g_dockItems.begin() + target, std::move(item));
-    ReloadDockIcons();
+    // 纯顺序变化：图标数组跟着一起移动即可，不必重新向 Shell 读取全部图标
+    if (g_dockIcons.size() == g_dockItems.size()) {
+        Bitmap* icon = g_dockIcons[source];
+        g_dockIcons.erase(g_dockIcons.begin() + source);
+        g_dockIcons.insert(g_dockIcons.begin() + target, icon);
+    } else {
+        ReloadDockIcons();
+    }
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
@@ -1200,10 +862,9 @@ void OpenIslandPage(IslandPage page) {
 }
 
 int MenuBarItemAtX(int x) {
-    static constexpr int starts[] = { 42, 94, 146, 198, 250, 312 };
-    static constexpr int widths[] = { 52, 52, 52, 52, 62, 52 };
-    for (int i = 0; i < 6; ++i) {
-        if (x >= starts[i] && x < starts[i] + widths[i]) return i;
+    for (int i = 0; i < kMenuBarItemCount; ++i) {
+        const MenuBarItem& item = kMenuBarItems[i];
+        if (x >= item.start && x < item.start + item.width) return i;
     }
     return -1;
 }
@@ -1255,7 +916,7 @@ HMENU CreateMenuBarPopup(int item) {
 }
 
 void OpenShellLocation(const wchar_t* location) {
-    ShellExecuteW(g_menuBar, L"open", location, nullptr, nullptr, SW_SHOWNORMAL);
+    StartLaunchTarget(location);
 }
 
 void HandleMenuBarCommand(UINT command) {
@@ -1386,1148 +1047,6 @@ void UpdateWindowPosition(HWND window, WindowKind kind) {
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-int DockPopupBodyHeight() {    return g_dockPopupType == DockPopupType::Stack ? 342 : 330;
-}
-
-int DockPopupPageSize() {
-    return g_dockPopupType == DockPopupType::Stack ? 6 : 9;
-}
-
-void ReleaseDockPopupIcons() {
-    for (DockPopupEntry& entry : g_dockPopupEntries) {
-        delete entry.icon;
-        entry.icon = nullptr;
-    }
-}
-
-void LoadDockPopupPageIcons() {
-    ReleaseDockPopupIcons();
-    const size_t first = static_cast<size_t>(g_dockPopupPage * DockPopupPageSize());
-    const size_t last = std::min(g_dockPopupEntries.size(), first + DockPopupPageSize());
-    for (size_t index = first; index < last; ++index) {
-        DockPopupEntry& entry = g_dockPopupEntries[index];
-        if (g_dockPopupType == DockPopupType::Stack) {
-            entry.icon = LoadStackPreview(entry.path, entry.isDirectory);
-        } else if (entry.isFolder) {
-            DockItem folder{ entry.name, L"", L"", Color(255, 98, 133, 180), L'F',
-                             DockEntryType::Folder, entry.children };
-            entry.icon = CreateFolderDockIcon(folder);
-        } else {
-            DockItem item{ entry.name, entry.path, entry.path, Color(255, 76, 98, 128),
-                           entry.name.empty() ? L'A' : entry.name.front() };
-            entry.icon = LoadDockItemIcon(item);
-        }
-    }
-}
-
-void ShowDockPopupWindow() {
-    if (g_dockPopupType == DockPopupType::None || !g_dock) return;
-    const int width = g_dockPopupType == DockPopupType::Stack
-        ? kDockPopupStackWidth : kDockPopupFolderWidth;
-    const int height = DockPopupBodyHeight() + kDockPopupArrowHeight;
-    RECT dockRect{};
-    if (!GetWindowRect(g_dock, &dockRect)) return;
-    HMONITOR monitor = MonitorFromWindow(g_dock, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO monitorInfo{ sizeof(monitorInfo) };
-    GetMonitorInfoW(monitor, &monitorInfo);
-    const RECT work = monitorInfo.rcWork;
-    const int physicalWidth = ScalePx(width);
-    const int physicalHeight = ScalePx(height);
-    int x = static_cast<int>(dockRect.left) + ScalePx(g_dockPopupAnchorX) - physicalWidth / 2;
-    const int minX = static_cast<int>(work.left) + ScalePx(8);
-    const int maxX = std::max(minX, static_cast<int>(work.right) - physicalWidth - ScalePx(8));
-    x = std::clamp(x, minX, maxX);
-    const int arrowTipY = static_cast<int>(dockRect.top) +
-                          ScalePx(kDockBaseY - kDockIconSize - 3);
-    int y = std::max(static_cast<int>(work.top) + ScalePx(4), arrowTipY - physicalHeight);
-    g_dockPopupArrowX = std::clamp(
-        UnscalePx(static_cast<int>(dockRect.left) + ScalePx(g_dockPopupAnchorX) - x),
-        24, width - 24);
-    g_dockPopupWidth = width;
-    g_dockPopupHeight = height;
-
-    if (!g_dockPopup) {
-        const DWORD extendedStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        g_dockPopup = CreateWindowExW(extendedStyle, L"MacIslandNativeWindow",
-            L"MacIsland Dock Popup", WS_POPUP, x, y, physicalWidth, physicalHeight,
-            g_dock, nullptr, GetModuleHandleW(nullptr),
-            reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::DockPopup)));
-    }
-    if (!g_dockPopup) return;
-    // 弹层是临时浮层：Dock 本身留在桌面层，但弹层必须盖在普通应用窗口之上，
-    // 否则打开文件夹时会被前台窗口挡住。
-    SetWindowPos(g_dockPopup, HWND_TOPMOST, x, y, physicalWidth, physicalHeight,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
-    RenderDockPopup(g_dockPopup);
-}
-
-void SetDockPopupFolderContents(const std::vector<DockItem>& children,
-                                const std::wstring& title) {
-    ReleaseDockPopupIcons();
-    g_dockPopupEntries.clear();
-    g_dockPopupFolderContents = children;
-    g_dockPopupType = DockPopupType::Folder;
-    g_dockPopupTitle = title.empty() ? L"应用文件夹" : title;
-    g_dockPopupPage = 0;
-    g_dockPopupHoverIndex = -1;
-    g_dockPopupOpenDownloadsHover = false;
-    for (const DockItem& child : children) {
-        DockPopupEntry entry;
-        entry.name = child.name;
-        entry.path = child.command;
-        entry.isFolder = child.type == DockEntryType::Folder;
-        entry.children = child.children;
-        g_dockPopupEntries.push_back(std::move(entry));
-    }
-    LoadDockPopupPageIcons();
-}
-
-void OpenDockFolderPopup(int folderIndex, int anchorX) {
-    if (folderIndex < 0 || folderIndex >= static_cast<int>(g_dockItems.size()) ||
-        g_dockItems[folderIndex].type != DockEntryType::Folder) return;
-    const DockItem& folder = g_dockItems[folderIndex];
-    CloseDockPopup();
-    g_dockPopupFolderTrail.clear();
-    g_dockPopupAnchorX = anchorX;
-    g_dockPopupFolderIndex = folderIndex;
-    SetDockPopupFolderContents(folder.children, folder.name);
-    ShowDockPopupWindow();
-}
-
-void OpenDockStackPopup() {
-    CloseDockPopup();
-    g_dockPopupType = DockPopupType::Stack;
-    g_dockPopupTitle = L"下载";
-    g_dockPopupPage = 0;
-    g_dockPopupAnchorX = static_cast<int>(DockSpecialCenter(DockSpecial::Stack));
-    if (!g_downloadsPath.empty()) {
-        WIN32_FIND_DATAW data{};
-        const std::wstring pattern = g_downloadsPath + L"\\*";
-        HANDLE find = FindFirstFileW(pattern.c_str(), &data);
-        std::vector<std::pair<FILETIME, WIN32_FIND_DATAW>> recent;
-        if (find != INVALID_HANDLE_VALUE) {
-            do {
-                if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) continue;
-                const auto position = std::find_if(recent.begin(), recent.end(), [&](const auto& entry) {
-                    return CompareFileTime(&data.ftLastWriteTime, &entry.first) > 0;
-                });
-                recent.insert(position, { data.ftLastWriteTime, data });
-                if (recent.size() > 18) recent.pop_back();
-            } while (FindNextFileW(find, &data));
-            FindClose(find);
-        }
-        for (const auto& item : recent) {
-            DockPopupEntry entry;
-            entry.name = item.second.cFileName;
-            entry.path = g_downloadsPath + L"\\" + entry.name;
-            entry.isDirectory = (item.second.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            g_dockPopupEntries.push_back(std::move(entry));
-        }
-    }
-    LoadDockPopupPageIcons();
-    ShowDockPopupWindow();
-}
-
-void CloseDockPopup() {
-    KillTimer(g_dock, kDockPopupPollTimerId);
-    HWND popup = g_dockPopup;
-    g_dockPopup = nullptr;
-    ReleaseDockPopupIcons();
-    g_dockPopupEntries.clear();
-    g_dockPopupEntryRects.clear();
-    g_dockPopupFolderContents.clear();
-    g_dockPopupFolderTrail.clear();
-    g_dockPopupType = DockPopupType::None;
-    g_dockPopupTitle.clear();
-    g_dockPopupPage = 0;
-    g_dockPopupHoverIndex = -1;
-    g_dockPopupOpenDownloadsHover = false;
-    g_dockPopupFolderIndex = -1;
-    g_dockPopupWidth = 0;
-    g_dockPopupHeight = 0;
-    g_dockPopupArrowX = 0;
-    if (popup && IsWindow(popup)) DestroyWindow(popup);
-}
-
-// ---- 弹层标题原地重命名：用无边框输入框盖住标题条，回车确认 / Esc 取消 ----
-HWND g_inlineEditHost = nullptr;
-HWND g_inlineEdit = nullptr;
-WNDPROC g_inlineEditOldProc = nullptr;
-bool g_inlineEditClosing = false;
-bool g_dockPopupTitleEditing = false;
-int g_inlineEditFolderIndex = -1;
-constexpr COLORREF kInlineFieldColor = RGB(246, 244, 247);
-
-void CommitInlineTitleEdit(bool accept);
-void BeginInlineTitleEdit();
-
-LRESULT CALLBACK InlineTitleHostProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_CTLCOLOREDIT) {
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        SetBkColor(dc, kInlineFieldColor);
-        SetTextColor(dc, RGB(37, 39, 46));
-        static HBRUSH fieldBrush = CreateSolidBrush(kInlineFieldColor);
-        return reinterpret_cast<LRESULT>(fieldBrush);
-    }
-    if (message == WM_CLOSE) {
-        CommitInlineTitleEdit(false);
-        return 0;
-    }
-    return DefWindowProcW(window, message, wParam, lParam);
-}
-
-LRESULT CALLBACK InlineTitleEditProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_KEYDOWN) {
-        if (wParam == VK_RETURN) { CommitInlineTitleEdit(true); return 0; }
-        if (wParam == VK_ESCAPE) { CommitInlineTitleEdit(false); return 0; }
-    }
-    if (message == WM_KILLFOCUS) {
-        CommitInlineTitleEdit(true);
-        return 0;
-    }
-    return CallWindowProcW(g_inlineEditOldProc, window, message, wParam, lParam);
-}
-
-void BeginInlineTitleEdit() {
-    if (g_dockPopupTitleEditing || !g_dockPopup ||
-        g_dockPopupType != DockPopupType::Folder || !g_dockPopupFolderTrail.empty()) return;
-    const int index = g_dockPopupFolderIndex;
-    if (index < 0 || index >= static_cast<int>(g_dockItems.size()) ||
-        g_dockItems[index].type != DockEntryType::Folder) return;
-
-    KillTimer(g_dock, kDockPopupPollTimerId);
-    g_dockPopupTitleEditing = true;
-    g_inlineEditFolderIndex = index;
-    RenderDockPopup(g_dockPopup);
-
-    RECT popupRect{};
-    if (!GetWindowRect(g_dockPopup, &popupRect)) {
-        g_dockPopupTitleEditing = false;
-        return;
-    }
-    const int fieldX = ScalePx(14);
-    const int fieldY = ScalePx(4);
-    const int fieldWidth = std::max(ScalePx(60), ScalePx(g_dockPopupWidth) - ScalePx(28));
-    const int fieldHeight = ScalePx(34);
-
-    HINSTANCE instance = GetModuleHandleW(nullptr);
-    static bool hostClassReady = false;
-    if (!hostClassReady) {
-        WNDCLASSEXW windowClass{};
-        windowClass.cbSize = sizeof(windowClass);
-        windowClass.lpfnWndProc = InlineTitleHostProc;
-        windowClass.hInstance = instance;
-        windowClass.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
-        windowClass.lpszClassName = L"MacIslandInlineEdit";
-        hostClassReady = RegisterClassExW(&windowClass) != 0;
-        if (!hostClassReady) {
-            g_dockPopupTitleEditing = false;
-            return;
-        }
-    }
-    g_inlineEditHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MacIslandInlineEdit", L"",
-                                       WS_POPUP, popupRect.left + fieldX, popupRect.top + fieldY,
-                                       fieldWidth, fieldHeight, g_dockPopup, nullptr, instance, nullptr);
-    if (!g_inlineEditHost) {
-        g_dockPopupTitleEditing = false;
-        return;
-    }
-    g_inlineEdit = CreateWindowExW(0, L"EDIT", g_dockItems[index].name.c_str(),
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL,
-                                   ScalePx(2), ScalePx(2), fieldWidth - ScalePx(4),
-                                   fieldHeight - ScalePx(4), g_inlineEditHost, nullptr,
-                                   instance, nullptr);
-    if (g_inlineEdit) {
-        static HFONT titleFont = CreateFontW(-ScalePx(18), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                             DEFAULT_PITCH, L"Microsoft YaHei UI");
-        if (titleFont) SendMessageW(g_inlineEdit, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont), TRUE);
-        SendMessageW(g_inlineEdit, EM_SETLIMITTEXT, 32, 0);
-        SendMessageW(g_inlineEdit, EM_SETSEL, 0, -1);
-        g_inlineEditOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-            g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InlineTitleEditProc)));
-    }
-    ShowWindow(g_inlineEditHost, SW_SHOW);
-    // 弹层本身是 WS_EX_NOACTIVATE，直接 SetForegroundWindow 常被拒；
-    // 临时挂到前台线程的输入队列上，才能把键盘焦点交给输入框（中文输入法也依赖它）。
-    HWND foreground = GetForegroundWindow();
-    const DWORD foregroundThread = foreground
-        ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-    const DWORD currentThread = GetCurrentThreadId();
-    const bool attached = foregroundThread != 0 && foregroundThread != currentThread &&
-        AttachThreadInput(foregroundThread, currentThread, TRUE) != FALSE;
-    SetForegroundWindow(g_inlineEditHost);
-    BringWindowToTop(g_inlineEditHost);
-    SetFocus(g_inlineEdit);
-    if (attached) AttachThreadInput(foregroundThread, currentThread, FALSE);
-}
-
-void CommitInlineTitleEdit(bool accept) {
-    if (!g_inlineEditHost || g_inlineEditClosing) return;
-    g_inlineEditClosing = true;
-    wchar_t buffer[128]{};
-    if (g_inlineEdit) GetWindowTextW(g_inlineEdit, buffer, 128);
-    const int index = g_inlineEditFolderIndex;
-    if (g_inlineEdit && g_inlineEditOldProc) {
-        SetWindowLongPtrW(g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_inlineEditOldProc));
-    }
-    DestroyWindow(g_inlineEditHost);
-    g_inlineEditHost = nullptr;
-    g_inlineEdit = nullptr;
-    g_inlineEditOldProc = nullptr;
-    g_inlineEditFolderIndex = -1;
-    if (accept && buffer[0] != L'\0' && index >= 0 &&
-        index < static_cast<int>(g_dockItems.size()) &&
-        g_dockItems[index].name != buffer) {
-        g_dockItems[index].name = buffer;
-        g_dockPopupTitle = g_dockItems[index].name;
-        SaveDockItems();
-    }
-    g_inlineEditClosing = false;
-    g_dockPopupTitleEditing = false;
-    if (g_dockPopup) {
-        SetTimer(g_dock, kDockPopupPollTimerId, kDockPopupPollMs, nullptr);
-        RenderDockPopup(g_dockPopup);
-    }
-    Render(g_dock, WindowKind::Dock);
-}
-
-void DrawPopupBitmapFit(Graphics& graphics, Bitmap* bitmap, const RectF& bounds) {
-    if (!bitmap || bitmap->GetLastStatus() != Ok || bitmap->GetWidth() == 0 ||
-        bitmap->GetHeight() == 0) return;
-    const REAL scale = std::min(bounds.Width / static_cast<REAL>(bitmap->GetWidth()),
-                                bounds.Height / static_cast<REAL>(bitmap->GetHeight()));
-    const REAL width = bitmap->GetWidth() * scale;
-    const REAL height = bitmap->GetHeight() * scale;
-    graphics.DrawImage(bitmap, RectF(bounds.X + (bounds.Width - width) / 2.0f,
-                                     bounds.Y + (bounds.Height - height) / 2.0f,
-                                     width, height));
-}
-
-// ---- 应用文件夹弹层内的拖拽：重排 / 拖回 Dock ----
-// 目标位置 = 鼠标所在格子的下标；空位或越界时用入口顺序落位。
-int DockPopupEntryAt(int x, int y) {
-    for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
-        if (PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) {
-            return static_cast<int>(index);
-        }
-    }
-    return -1;
-}
-
-// 拖动图标经过 Dock 时，要让 Dock 显示在弹层之上，否则弹层玻璃会把落点图标盖住，
-// 看不清楚要插到哪里。这里在拖拽期间临时把 Dock 提到弹层前面。
-bool g_dockRaisedForDrag = false;
-
-void RaiseDockOverPopup(bool raise) {
-    if (raise == g_dockRaisedForDrag) return;
-    if (!g_dock) return;
-    if (raise) {
-        SetWindowPos(g_dock, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        g_dockRaisedForDrag = true;
-    } else {
-        // Dock 回到普通层（不置顶），弹层继续保持置顶
-        SetWindowPos(g_dock, HWND_NOTOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        g_dockRaisedForDrag = false;
-    }
-}
-
-void ResetPopupDragState() {
-    const bool wasDragging = g_popupDragging || g_popupDragSource >= 0;
-    RaiseDockOverPopup(false);
-    g_popupDragging = false;
-    g_popupDragSource = -1;
-    g_popupDragTarget = -1;
-    g_popupDragOutside = false;
-    g_popupDragOrigin = POINT{};
-    g_popupDragDockX = -1;
-    g_popupDragOverDock = false;
-    // 清掉 Dock 上残留的插入标记
-    if (wasDragging && g_dock) Render(g_dock, WindowKind::Dock);
-}
-
-// 把弹层里的拖拽结果写回 g_dockItems 里对应的文件夹
-void CommitPopupReorder(int source, int target) {
-    if (g_dockPopupFolderIndex < 0 ||
-        g_dockPopupFolderIndex >= static_cast<int>(g_dockItems.size())) return;
-    if (g_dockItems[g_dockPopupFolderIndex].type != DockEntryType::Folder) return;
-    std::vector<DockItem>& children = g_dockItems[g_dockPopupFolderIndex].children;
-    if (source < 0 || source >= static_cast<int>(children.size())) return;
-    // 注意：弹层一页可能只显示一部分，这里用绝对下标换算成文件夹内的真实下标
-    const int absoluteSource = g_dockPopupPage * DockPopupPageSize() + source;
-    if (absoluteSource < 0 || absoluteSource >= static_cast<int>(children.size())) return;
-    int absoluteTarget = target < 0
-        ? static_cast<int>(children.size()) - 1
-        : g_dockPopupPage * DockPopupPageSize() + target;
-    absoluteTarget = std::clamp(absoluteTarget, 0, static_cast<int>(children.size()) - 1);
-    if (absoluteSource == absoluteTarget) return;
-    DockItem moved = std::move(children[absoluteSource]);
-    children.erase(children.begin() + absoluteSource);
-    children.insert(children.begin() + absoluteTarget, std::move(moved));
-    SaveDockItems();
-    ReloadDockIcons();
-    // SetDockPopupFolderContents 会把页码重置到第 1 页，这里保留用户当前页
-    const int keepPage = g_dockPopupPage;
-    SetDockPopupFolderContents(children, g_dockPopupTitle);
-    g_dockPopupPage = keepPage;
-    LoadDockPopupPageIcons();
-    Render(g_dock, WindowKind::Dock);
-}
-
-// 拖到弹层外面松手：把应用移出文件夹，插到 Dock 应用区末尾
-// 把应用移出文件夹，插入位置取决于松手时鼠标在 Dock 上的水平位置；
-// 不在 Dock 上时追加到末尾。
-void CommitPopupDragOut(int source) {
-    if (g_dockPopupFolderIndex < 0 ||
-        g_dockPopupFolderIndex >= static_cast<int>(g_dockItems.size())) return;
-    if (g_dockItems[g_dockPopupFolderIndex].type != DockEntryType::Folder) return;
-    std::vector<DockItem>& children = g_dockItems[g_dockPopupFolderIndex].children;
-    const int absoluteSource = g_dockPopupPage * DockPopupPageSize() + source;
-    if (absoluteSource < 0 || absoluteSource >= static_cast<int>(children.size())) return;
-
-    // 先算插入点：把鼠标屏幕坐标转成 Dock 客户区（逻辑像素），
-    // 再换算成"插入到第几个应用之前"
-    int insertIndex = -1;
-    POINT cursor{};
-    if (GetCursorPos(&cursor) && g_dock) {
-        POINT client = cursor;
-        ScreenToClient(g_dock, &client);
-        client.x = UnscalePx(client.x);
-        client.y = UnscalePx(client.y);
-        RECT dockClient{};
-        if (GetClientRect(g_dock, &dockClient)) {
-            const int dockWidthLogical = UnscalePx(dockClient.right);
-            if (client.x >= 0 && client.y >= 0 && client.y <= kDockH &&
-                client.x < DockLeftSectionWidth()) {
-                // 找到离鼠标最近的图标中心，插到它前面或后面
-                insertIndex = static_cast<int>(g_dockItems.size());
-                for (int i = 0; i < static_cast<int>(g_dockItems.size()); ++i) {
-                    if (client.x < DockItemCenter(i)) {
-                        insertIndex = i;
-                        break;
-                    }
-                }
-            }
-            (void)dockWidthLogical;
-        }
-    }
-
-    DockItem removed = std::move(children[absoluteSource]);
-    children.erase(children.begin() + absoluteSource);
-    const int folderIndex = g_dockPopupFolderIndex;
-    // 文件夹空了就一并移除，否则它会在 Dock 上留一个空壳
-    if (children.empty()) {
-        g_dockItems.erase(g_dockItems.begin() + folderIndex);
-        CloseDockPopup();
-    } else {
-        SetDockPopupFolderContents(children, g_dockPopupTitle);
-    }
-    // 文件夹被移除后，它之前的位置会让后面的下标整体前移，插入点要相应修正
-    if (insertIndex < 0) {
-        g_dockItems.push_back(std::move(removed));
-    } else {
-        // insertIndex 是基于"旧列表"算的；文件夹已删除时，落在它后面的目标下标要减 1
-        int target = insertIndex;
-        if (children.empty() && folderIndex < insertIndex) --target;
-        target = std::clamp(target, 0, static_cast<int>(g_dockItems.size()));
-        g_dockItems.insert(g_dockItems.begin() + target, std::move(removed));
-    }
-    SaveDockItems();
-    ReloadDockIcons();
-    UpdateWindowPosition(g_dock, WindowKind::Dock);
-    Render(g_dock, WindowKind::Dock);
-    if (g_dockPopup) RenderDockPopup(g_dockPopup);
-}
-
-void HandleDockPopupClick(int x, int y) {
-    if (!g_dockPopup || g_dockPopupType == DockPopupType::None) return;
-    // 标题正在原地编辑时，点击弹层其它位置视为"确认并结束编辑"，不触发跳转
-    if (g_dockPopupTitleEditing) {
-        CommitInlineTitleEdit(true);
-        return;
-    }
-    const int bodyHeight = DockPopupBodyHeight();
-    if (g_dockPopupType == DockPopupType::Folder &&
-        !g_dockPopupFolderTrail.empty() && y < 42 && x < 48) {
-        auto previous = std::move(g_dockPopupFolderTrail.back());
-        g_dockPopupFolderTrail.pop_back();
-        SetDockPopupFolderContents(previous.second, previous.first);
-        RenderDockPopup(g_dockPopup);
-        return;
-    }
-    // 点弹层顶部标题条即原地改名（子文件夹视图里标题是导航标题，不改）
-    if (g_dockPopupType == DockPopupType::Folder && g_dockPopupFolderTrail.empty() &&
-        !g_dockPopupTitleEditing && g_dockPopupFolderIndex >= 0 &&
-        g_dockPopupFolderIndex < static_cast<int>(g_dockItems.size()) &&
-        g_dockItems[g_dockPopupFolderIndex].type == DockEntryType::Folder &&
-        y >= 0 && y <= 42 && x >= 16 && x <= g_dockPopupWidth - 16) {
-        BeginInlineTitleEdit();
-        return;
-    }
-    if (g_dockPopupType == DockPopupType::Stack &&
-        PtInRect(&g_dockPopupMoreRect, POINT{ x, y })) {
-        const std::wstring downloads = g_downloadsPath;
-        CloseDockPopup();
-        if (!downloads.empty()) ShellExecuteW(g_dock, L"open", downloads.c_str(),
-                                               nullptr, nullptr, SW_SHOWNORMAL);
-        return;
-    }
-
-    if (y >= bodyHeight - 34 && y < bodyHeight) {
-        const int pageCount = std::max(1, static_cast<int>(
-            (g_dockPopupEntries.size() + DockPopupPageSize() - 1) / DockPopupPageSize()));
-        int newPage = g_dockPopupPage;
-        if (g_dockPopupType == DockPopupType::Folder) {
-            if (x >= 98 && x < 132) newPage = std::max(0, newPage - 1);
-            else if (x >= 180 && x < 218) newPage = std::min(pageCount - 1, newPage + 1);
-        } else {
-            if (x < 42) newPage = std::max(0, newPage - 1);
-            else if (x >= 99 && x < 140) newPage = std::min(pageCount - 1, newPage + 1);
-        }
-        if (newPage != g_dockPopupPage) {
-            g_dockPopupPage = newPage;
-            g_dockPopupHoverIndex = -1;
-            LoadDockPopupPageIcons();
-            RenderDockPopup(g_dockPopup);
-        }
-        return;
-    }
-
-    for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
-        if (!PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) continue;
-        DockPopupEntry& entry = g_dockPopupEntries[index];
-        if (g_dockPopupType == DockPopupType::Folder && entry.isFolder) {
-            const std::vector<DockItem> children = entry.children;
-            const std::wstring title = entry.name;
-            g_dockPopupFolderTrail.emplace_back(g_dockPopupTitle, g_dockPopupFolderContents);
-            SetDockPopupFolderContents(children, title);
-            ShowDockPopupWindow();
-        } else {
-            const std::wstring path = entry.path;
-            CloseDockPopup();
-            if (!path.empty()) ShellExecuteW(g_dock, L"open", path.c_str(),
-                                              nullptr, nullptr, SW_SHOWNORMAL);
-        }
-        return;
-    }
-}
-
-void RenderDockPopup(HWND window) {
-    if (!window || g_dockPopupType == DockPopupType::None) return;
-    const int width = g_dockPopupWidth;
-    const int height = g_dockPopupHeight;
-    const int bodyHeight = DockPopupBodyHeight();
-    if (width <= 0 || height <= 0) return;
-    const int physicalWidth = ScalePx(width);
-    const int physicalHeight = ScalePx(height);
-    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
-    Graphics graphics(&canvas);
-    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    graphics.Clear(Color(0, 0, 0, 0));
-    if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
-
-    GraphicsPath shadow;
-    AddRoundRect(shadow, 4.0f, 7.0f, static_cast<REAL>(width - 8),
-                 static_cast<REAL>(bodyHeight - 5), 24.0f);
-    SolidBrush shadowFill(Color(36, 25, 27, 34));
-    graphics.FillPath(&shadowFill, &shadow);
-
-    GraphicsPath panel;
-    AddRoundRect(panel, 3.0f, 3.0f, static_cast<REAL>(width - 6),
-                 static_cast<REAL>(bodyHeight - 5), 23.0f);
-    PointF arrowPoints[] = {
-        PointF(static_cast<REAL>(g_dockPopupArrowX - 16), static_cast<REAL>(bodyHeight - 8)),
-        PointF(static_cast<REAL>(g_dockPopupArrowX), static_cast<REAL>(height - 2)),
-        PointF(static_cast<REAL>(g_dockPopupArrowX + 16), static_cast<REAL>(bodyHeight - 8))
-    };
-    panel.AddPolygon(arrowPoints, 3);
-    // 弹层是置顶浮层，会盖在应用窗口上：225 的太透，底下的文字会透上来，
-    // 这里用 246 的近实心玻璃保证可读性，仍留一点通透感。
-    SolidBrush glass(Color(246, 233, 226, 231));
-    Pen border(Color(178, 255, 255, 255), 1.0f);
-    graphics.FillPath(&glass, &panel);
-    graphics.DrawPath(&border, &panel);
-    if (g_dockPopupType == DockPopupType::Folder &&
-        !g_dockPopupFolderTrail.empty()) {
-        DrawText(graphics, L"‹", 10.0f, 8.0f, 30.0f, 28.0f, 19.0f,
-                 Color(228, 53, 61, 73), StringAlignmentCenter);
-    }
-    if (g_dockPopupTitleEditing) {
-        // 原地编辑时，标题位置画成一块浅色输入底板，真实输入框盖在上面
-        GraphicsPath field;
-        AddRoundRect(field, 14.0f, 4.0f, static_cast<REAL>(width - 28), 34.0f, 10.0f);
-        SolidBrush fieldBrush(Color(255, 246, 244, 247));
-        graphics.FillPath(&fieldBrush, &field);
-    } else {
-        DrawText(graphics, g_dockPopupTitle, 18.0f, 9.0f,
-                 static_cast<REAL>(width - 36), 27.0f, 17.0f,
-                 Color(242, 37, 39, 46), StringAlignmentCenter);
-    }
-
-    g_dockPopupEntryRects.assign(g_dockPopupEntries.size(), RECT{});
-    const size_t first = static_cast<size_t>(g_dockPopupPage * DockPopupPageSize());
-    const size_t last = std::min(g_dockPopupEntries.size(), first + DockPopupPageSize());
-    if (g_dockPopupType == DockPopupType::Folder) {
-        for (size_t index = first; index < last; ++index) {
-            const int local = static_cast<int>(index - first);
-            const int column = local % 3;
-            const int row = local / 3;
-            const REAL cellX = 14.0f + static_cast<REAL>(column) * 96.0f;
-            const REAL cellY = 44.0f + static_cast<REAL>(row) * 82.0f;
-            g_dockPopupEntryRects[index] = RECT{
-                static_cast<LONG>(cellX), static_cast<LONG>(cellY),
-                static_cast<LONG>(cellX + 90.0f), static_cast<LONG>(cellY + 80.0f) };
-            if (static_cast<int>(index) == g_dockPopupHoverIndex) {
-                GraphicsPath hover;
-                AddRoundRect(hover, cellX + 5.0f, cellY + 1.0f, 80.0f, 78.0f, 17.0f);
-                SolidBrush hoverFill(Color(66, 255, 255, 255));
-                graphics.FillPath(&hoverFill, &hover);
-            }
-            // 拖拽反馈：源格留一个虚位，目标格画一圈高亮边框
-            const bool isDragSource = g_popupDragging &&
-                static_cast<int>(index) == g_popupDragSource;
-            const bool isDragTarget = g_popupDragging && !g_popupDragOutside &&
-                static_cast<int>(index) == g_popupDragTarget &&
-                g_popupDragTarget != g_popupDragSource;
-            if (isDragTarget) {
-                GraphicsPath targetFrame;
-                AddRoundRect(targetFrame, cellX + 4.0f, cellY, 82.0f, 80.0f, 18.0f);
-                SolidBrush targetFill(Color(46, 255, 255, 255));
-                graphics.FillPath(&targetFill, &targetFrame);
-                Pen targetEdge(Color(210, 128, 205, 255), 2.0f);
-                graphics.DrawPath(&targetEdge, &targetFrame);
-            }
-            const REAL iconX = cellX + 18.0f;
-            const REAL iconY = cellY + 2.0f;
-            // 文件夹弹层里的图标直接画在玻璃上，不加白色底板（原生图标自带圆角与透明像素）
-            if (!isDragSource) {
-                DrawPopupBitmapFit(graphics, g_dockPopupEntries[index].icon,
-                    RectF(iconX, iconY, 54.0f, 54.0f));
-                DrawText(graphics, g_dockPopupEntries[index].name,
-                    cellX + 2.0f, cellY + 57.0f, 86.0f, 22.0f, 10.5f,
-                    Color(228, 48, 47, 53), StringAlignmentCenter);
-            } else {
-                // 源格留一个淡色占位框，提示"这个位置空出来了"
-                GraphicsPath ghost;
-                AddRoundRect(ghost, iconX, iconY, 54.0f, 54.0f, 14.0f);
-                SolidBrush ghostFill(Color(30, 255, 255, 255));
-                graphics.FillPath(&ghostFill, &ghost);
-                Pen ghostEdge(Color(70, 255, 255, 255), 1.0f);
-                graphics.DrawPath(&ghostEdge, &ghost);
-            }
-        }
-
-        // 拖拽中的图标跟随鼠标绘制（画在最上层，所以看得见拖的是什么）。
-        // 注意：一旦拖到 Dock 区域上空，Dock 会被提到弹层之上，那时由 Dock 自己
-        // 绘制这个图标（见 RenderDockContent），这里就不再画，避免被 Dock 盖住看不见。
-        if (g_popupDragging && g_popupDragSource >= 0 && !g_popupDragOverDock &&
-            g_popupDragSource < static_cast<int>(g_dockPopupEntries.size())) {
-            Bitmap* dragged = g_dockPopupEntries[g_popupDragSource].icon;
-            if (dragged) {
-                constexpr REAL dragSize = 64.0f;
-                const REAL dragX = static_cast<REAL>(g_popupDragPoint.x) - dragSize / 2.0f;
-                const REAL dragY = static_cast<REAL>(g_popupDragPoint.y) - dragSize / 2.0f;
-                // 拖出弹层时半透明，提示"松手就移出文件夹"
-                if (g_popupDragOutside) {
-                    ImageAttributes fade;
-                    ColorMatrix matrix = {
-                        0.7f, 0.0f, 0.0f, 0.0f, 0.0f,
-                        0.0f, 0.7f, 0.0f, 0.0f, 0.0f,
-                        0.0f, 0.0f, 0.7f, 0.0f, 0.0f,
-                        0.0f, 0.0f, 0.0f, 0.7f, 0.0f,
-                        0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-                    fade.SetColorMatrix(&matrix, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
-                    graphics.DrawImage(dragged, RectF(dragX, dragY, dragSize, dragSize),
-                                       0.0f, 0.0f, static_cast<REAL>(dragged->GetWidth()),
-                                       static_cast<REAL>(dragged->GetHeight()), UnitPixel, &fade);
-                } else {
-                    graphics.DrawImage(dragged, RectF(dragX, dragY, dragSize, dragSize));
-                }
-            }
-        }
-    } else {
-        for (size_t index = first; index < last; ++index) {
-            const int local = static_cast<int>(index - first);
-            const int column = local % 3;
-            const int row = local / 3;
-            const REAL cellX = 10.0f + static_cast<REAL>(column) * 176.0f;
-            const REAL cellY = 45.0f + static_cast<REAL>(row) * 130.0f;
-            g_dockPopupEntryRects[index] = RECT{
-                static_cast<LONG>(cellX), static_cast<LONG>(cellY),
-                static_cast<LONG>(cellX + 172.0f), static_cast<LONG>(cellY + 126.0f) };
-            if (static_cast<int>(index) == g_dockPopupHoverIndex) {
-                GraphicsPath hover;
-                AddRoundRect(hover, cellX, cellY, 172.0f, 126.0f, 13.0f);
-                SolidBrush hoverFill(Color(68, 255, 255, 255));
-                graphics.FillPath(&hoverFill, &hover);
-            }
-            GraphicsPath thumbnailFrame;
-            AddRoundRect(thumbnailFrame, cellX + 11.0f, cellY + 3.0f,
-                         150.0f, 82.0f, 5.0f);
-            SolidBrush frameFill(Color(225, 253, 252, 251));
-            Pen frameEdge(Color(104, 89, 88, 96), 1.0f);
-            graphics.FillPath(&frameFill, &thumbnailFrame);
-            DrawPopupBitmapFit(graphics, g_dockPopupEntries[index].icon,
-                RectF(cellX + 15.0f, cellY + 7.0f, 142.0f, 74.0f));
-            graphics.DrawPath(&frameEdge, &thumbnailFrame);
-            DrawText(graphics, g_dockPopupEntries[index].name,
-                cellX + 5.0f, cellY + 89.0f, 162.0f, 27.0f, 11.0f,
-                Color(235, 45, 44, 51), StringAlignmentCenter);
-        }
-    }
-
-    g_dockPopupFooterRect = RECT{ 0, bodyHeight - 34, width, bodyHeight };
-    if (g_dockPopupType == DockPopupType::Stack) {
-        const int pageCount = std::max(1, static_cast<int>(
-            (g_dockPopupEntries.size() + 5) / 6));
-        DrawText(graphics, L"‹", 12.0f, static_cast<REAL>(bodyHeight - 32),
-                 30.0f, 28.0f, 18.0f, Color(225, 63, 65, 73), StringAlignmentCenter);
-        DrawText(graphics, std::to_wstring(g_dockPopupPage + 1) + L" / " +
-                 std::to_wstring(pageCount), 43.0f, static_cast<REAL>(bodyHeight - 32),
-                 56.0f, 28.0f, 10.0f, Color(207, 73, 74, 81), StringAlignmentCenter);
-        DrawText(graphics, L"›", 100.0f, static_cast<REAL>(bodyHeight - 32),
-                 30.0f, 28.0f, 18.0f, Color(225, 63, 65, 73), StringAlignmentCenter);
-        g_dockPopupMoreRect = RECT{ width - 184, bodyHeight - 32, width - 10, bodyHeight - 4 };
-        if (g_dockPopupOpenDownloadsHover) {
-            GraphicsPath more;
-            AddRoundRect(more, static_cast<REAL>(g_dockPopupMoreRect.left),
-                static_cast<REAL>(g_dockPopupMoreRect.top),
-                static_cast<REAL>(g_dockPopupMoreRect.right - g_dockPopupMoreRect.left),
-                static_cast<REAL>(g_dockPopupMoreRect.bottom - g_dockPopupMoreRect.top), 9.0f);
-            SolidBrush moreFill(Color(62, 255, 255, 255));
-            graphics.FillPath(&moreFill, &more);
-        }
-        DrawText(graphics, L"在下载文件夹中显示", static_cast<REAL>(g_dockPopupMoreRect.left),
-                 static_cast<REAL>(g_dockPopupMoreRect.top),
-                 static_cast<REAL>(g_dockPopupMoreRect.right - g_dockPopupMoreRect.left),
-                 static_cast<REAL>(g_dockPopupMoreRect.bottom - g_dockPopupMoreRect.top),
-                 10.0f, Color(232, 55, 75, 109), StringAlignmentCenter);
-    } else {
-        const int pageCount = std::max(1, static_cast<int>(
-            (g_dockPopupEntries.size() + 8) / 9));
-        DrawText(graphics, L"‹", 101.0f, static_cast<REAL>(bodyHeight - 32),
-                 30.0f, 28.0f, 17.0f, Color(220, 63, 65, 73), StringAlignmentCenter);
-        DrawText(graphics, std::to_wstring(g_dockPopupPage + 1) + L" / " +
-                 std::to_wstring(pageCount), 131.0f, static_cast<REAL>(bodyHeight - 32),
-                 54.0f, 28.0f, 10.0f, Color(207, 73, 74, 81), StringAlignmentCenter);
-        DrawText(graphics, L"›", 185.0f, static_cast<REAL>(bodyHeight - 32),
-                 30.0f, 28.0f, 17.0f, Color(220, 63, 65, 73), StringAlignmentCenter);
-    }
-
-    if (g_dockPopupType == DockPopupType::Stack && g_dockPopupEntries.empty()) {
-        DrawText(graphics, L"下载文件夹为空", 30.0f, 110.0f,
-                 static_cast<REAL>(width - 60), 60.0f, 15.0f,
-                 Color(192, 73, 74, 81), StringAlignmentCenter);
-    }
-
-    BitmapData data{};
-    Rect rect(0, 0, physicalWidth, physicalHeight);
-    if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
-    if (g_layeredSurface.Ensure(physicalWidth, physicalHeight)) {
-        auto* destination = static_cast<unsigned char*>(g_layeredSurface.bits);
-        auto* source = static_cast<unsigned char*>(data.Scan0);
-        const int rowBytes = physicalWidth * 4;
-        const int destinationStride = g_layeredSurface.width * 4;
-        for (int row = 0; row < physicalHeight; ++row) {
-            memcpy(destination + row * destinationStride, source + row * data.Stride, rowBytes);
-        }
-        RECT windowRect{};
-        GetWindowRect(window, &windowRect);
-        POINT destinationPoint{ windowRect.left, windowRect.top };
-        SIZE size{ physicalWidth, physicalHeight };
-        POINT sourcePoint{};
-        BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(window, g_layeredSurface.screen, &destinationPoint, &size,
-                            g_layeredSurface.memory, &sourcePoint, 0, &blend, ULW_ALPHA);
-    }
-    canvas.UnlockBits(&data);
-}
-
-// 顶部栏内容：只负责绘制，画布与胶囊路径由 Render 提供
-void RenderMenuBarContent(Graphics& graphics, int width, int height) {
-        DrawWindowsLogo(graphics, 15.0f, 9.0f, 16.0f, Color(238, 36, 126, 245));
-        static constexpr wchar_t* labels[] = {
-            L"文件", L"编辑", L"查看", L"前往", L"窗口", L"帮助"
-        };
-        static constexpr REAL starts[] = { 42, 94, 146, 198, 250, 312 };
-        static constexpr REAL widths[] = { 52, 52, 52, 52, 62, 52 };
-        for (int i = 0; i < 6; ++i) {
-            if (i == g_menuBarHoverItem) {
-                GraphicsPath highlight;
-                AddRoundRect(highlight, starts[i], 4.0f, widths[i] - 3.0f, 26.0f, 9.0f);
-                SolidBrush highlightBrush(Color(42, 255, 255, 255));
-                graphics.FillPath(&highlightBrush, &highlight);
-            }
-            DrawText(graphics, labels[i], starts[i] + 7.0f, 1.0f,
-                     widths[i] - 14.0f, 30.0f, ui::TextBody,
-                     ui::TextPrimary(), StringAlignmentCenter);
-        }
-        // 右侧状态用同一个字号和圆点分隔；窄屏只留时间，避免和菜单文字挤在一起
-        std::wstring status = BatteryText();
-        status += L"   ·   " + CurrentDate() + L"   ·   " + CurrentTime();
-        if (width < 1200) status = CurrentTime();
-        DrawText(graphics, status, static_cast<REAL>(width) - 476.0f, 1.0f, 460.0f, 30.0f,
-                 ui::TextBody, ui::TextSecondary(), StringAlignmentFar);
-}
-
-// Dock 内容
-void RenderDockContent(Graphics& graphics, int width, int height) {
-        const REAL separatorX = static_cast<REAL>(DockLeftSectionWidth());
-        Pen separator(Color(92, 255, 255, 255), 1.0f);
-        graphics.DrawLine(&separator, separatorX, 42.0f,
-                          separatorX, static_cast<REAL>(kDockBackgroundY + kDockBackgroundH - 8));
-
-        for (int i = 0; i < static_cast<int>(g_dockItems.size()); ++i) {
-            if (g_dockDragging && i == g_dockDragSource) continue;
-            const REAL scale = DockItemScale(i);
-            const REAL size = static_cast<REAL>(kDockIconSize) * scale;
-            const REAL center = DockItemCenter(i);
-            const REAL x = center - size / 2.0f;
-            const REAL y = static_cast<REAL>(kDockBaseY) - size;
-            if (g_dockIcons[i]) {
-                graphics.DrawImage(g_dockIcons[i],
-                                   RectF(x + size * 0.02f, y + size * 0.02f,
-                                         size * 0.96f, size * 0.96f));
-            } else {
-                GraphicsPath iconPath;
-                AddRoundRect(iconPath, x, y, size, size, 10.0f * scale);
-                SolidBrush fallback(g_dockItems[i].color);
-                graphics.FillPath(&fallback, &iconPath);
-                DrawText(graphics, std::wstring(1, g_dockItems[i].glyph), x, y + 2,
-                         size, size - 4, 20.0f * scale,
-                         Color(245, 255, 255, 255), StringAlignmentCenter, true);
-            }
-        }
-
-        if (g_dockDragging && g_dockDragSource >= 0 &&
-            g_dockDragSource < static_cast<int>(g_dockItems.size())) {
-            const REAL size = static_cast<REAL>(kDockIconSize);
-            const REAL x = static_cast<REAL>(g_dockDragX) - size / 2.0f;
-            const REAL y = static_cast<REAL>(g_dockDragY) - size / 2.0f;
-            if (g_dockIcons[g_dockDragSource]) {
-                graphics.DrawImage(g_dockIcons[g_dockDragSource],
-                    RectF(x, y, size, size), 0, 0,
-                    static_cast<REAL>(g_dockIcons[g_dockDragSource]->GetWidth()),
-                    static_cast<REAL>(g_dockIcons[g_dockDragSource]->GetHeight()),
-                    UnitPixel, nullptr);
-            }
-        }
-
-        const REAL iconY = static_cast<REAL>(kDockBaseY) - kDockIconSize;
-        const REAL stackCenter = DockSpecialCenter(DockSpecial::Stack);
-        for (int layer = 2; layer >= 0; --layer) {
-            GraphicsPath stack;
-            AddRoundRect(stack, stackCenter - 18.0f + layer * 4.0f,
-                         iconY + 5.0f + layer * 5.0f, 32.0f, 28.0f, 6.0f);
-            SolidBrush stackFill(Color(static_cast<BYTE>(226 - layer * 24),
-                                       static_cast<BYTE>(117 + layer * 28),
-                                       static_cast<BYTE>(158 + layer * 20),
-                                       static_cast<BYTE>(220 + layer * 10)));
-            graphics.FillPath(&stackFill, &stack);
-            Pen stackEdge(Color(132, 255, 255, 255), 1.0f);
-            graphics.DrawPath(&stackEdge, &stack);
-        }
-        if (g_dockHoverX >= DockLeftSectionWidth() &&
-            DockSpecialAtX(g_dockHoverX) == DockSpecial::Stack) {
-            const RECT iconRect{ static_cast<LONG>(stackCenter - 25),
-                static_cast<LONG>(iconY), static_cast<LONG>(stackCenter + 25),
-                static_cast<LONG>(iconY + kDockIconSize) };
-            GraphicsPath selected;
-            AddRoundRect(selected, static_cast<REAL>(iconRect.left),
-                         static_cast<REAL>(iconRect.top), 50, 50, 12);
-            Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);
-            graphics.DrawPath(&selectedEdge, &selected);
-        }
-
-        const REAL downloadsCenter = DockSpecialCenter(DockSpecial::Downloads);
-        if (g_downloadsIcon) {
-            graphics.DrawImage(g_downloadsIcon,
-                RectF(downloadsCenter - 23.0f, iconY - 1.0f, 46.0f, 46.0f));
-        } else {
-            DrawWindowsLogo(graphics, downloadsCenter - 15, iconY + 5, 30,
-                            Color(238, 124, 187, 255));
-        }
-        if (g_dockHoverX >= DockLeftSectionWidth() &&
-            DockSpecialAtX(g_dockHoverX) == DockSpecial::Downloads) {
-            Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);
-            GraphicsPath selected;
-            AddRoundRect(selected, downloadsCenter - 25, iconY - 2, 50, 50, 12);
-            graphics.DrawPath(&selectedEdge, &selected);
-        }
-
-        const REAL recycleCenter = DockSpecialCenter(DockSpecial::RecycleBin);
-        if (g_recycleBinIcon) {
-            graphics.DrawImage(g_recycleBinIcon,
-                RectF(recycleCenter - 23.0f, iconY - 1.0f, 46.0f, 46.0f));
-        } else {
-            GraphicsPath bin;
-            AddRoundRect(bin, recycleCenter - 16.0f, iconY + 4.0f, 32.0f, 37.0f, 6.0f);
-            SolidBrush binFill(Color(205, 208, 222, 238));
-            Pen binEdge(Color(160, 255, 255, 255), 1.0f);
-            graphics.FillPath(&binFill, &bin);
-            graphics.DrawPath(&binEdge, &bin);
-        }
-
-        const int hovered = HoveredDockIndex();
-        if (hovered >= 0) {
-            DrawDockTooltip(graphics, DockItemCenter(hovered), g_dockItems[hovered].name);
-        }
-        const DockSpecial hoveredSpecial = DockSpecialAtX(g_dockHoverX);
-        if (hoveredSpecial != DockSpecial::None) {
-            std::wstring name = hoveredSpecial == DockSpecial::Stack ? L"叠放" :
-                (hoveredSpecial == DockSpecial::Downloads ? L"下载" : L"回收站");
-            DrawDockTooltip(graphics, DockSpecialCenter(hoveredSpecial), name);
-        }
-        if (g_dockDragging && g_dockDragTarget >= 0) {
-            const REAL center = DockItemCenter(g_dockDragTarget);
-            GraphicsPath target;
-            AddRoundRect(target, center - 25.0f, 4.0f, 50.0f, 50.0f, 12.0f);
-            Pen targetBorder(Color(210, 128, 205, 255), 2.0f);
-            graphics.DrawPath(&targetBorder, &target);
-        }
-        if (g_dockDragging && g_dockDragTarget < 0 &&
-            g_dockDragX >= 0 && g_dockDragX < DockLeftSectionWidth()) {
-            const REAL slotCenter = DockItemCenter(0) +
-                std::round((static_cast<REAL>(g_dockDragX) - DockItemCenter(0)) /
-                           kDockEntrySpacing) * kDockEntrySpacing;
-            Pen insertMark(Color(220, 159, 220, 255), 3.0f);
-            graphics.DrawLine(&insertMark, slotCenter, 34.0f, slotCenter, 86.0f);
-        }
-        // 从应用文件夹里往外拖时，在 Dock 上标出松手后的插入位置
-        if (g_popupDragging && g_popupDragOutside) {
-            const int count = static_cast<int>(g_dockItems.size());
-            int slot = count;
-            for (int i = 0; i < count; ++i) {
-                if (static_cast<REAL>(g_popupDragDockX) < DockItemCenter(i)) {
-                    slot = i;
-                    break;
-                }
-            }
-            // 插入线画在两个图标之间，边界处夹进应用区内部
-            const REAL rawX = slot >= count
-                ? DockItemCenter(count - 1) + kDockEntrySpacing
-                : DockItemCenter(slot) - kDockEntrySpacing / 2.0f;
-            const REAL x = std::clamp(rawX, 12.0f,
-                                      static_cast<REAL>(DockLeftSectionWidth()) - 12.0f);
-            Pen dropMark(Color(235, 128, 205, 255), 3.0f);
-            graphics.DrawLine(&dropMark, x, 32.0f, x, 88.0f);
-            GraphicsPath dot;
-            AddRoundRect(dot, x - 4.0f, 26.0f, 8.0f, 8.0f, 4.0f);
-            SolidBrush dotFill(Color(235, 128, 205, 255));
-            graphics.FillPath(&dotFill, &dot);
-        }
-        // 拖动图标经过 Dock 时，由 Dock 自己把它画在最上面
-        // （此时 Dock 已提到弹层之上，弹层那边不会再画这个图标）
-        if (g_popupDragging && g_popupDragOverDock && g_popupDragSource >= 0 &&
-            g_popupDragSource < static_cast<int>(g_dockPopupEntries.size())) {
-            Bitmap* dragged = g_dockPopupEntries[g_popupDragSource].icon;
-            if (dragged && g_popupDragDockX >= 0) {
-                // g_popupDragDockX 是 Dock 客户区里的逻辑 x，这里按 Dock 客户区定位
-                RECT dockClient{};
-                POINT cursor{};
-                GetCursorPos(&cursor);
-                POINT local = cursor;
-                ScreenToClient(g_dock, &local);
-                const REAL logicalX = static_cast<REAL>(UnscalePx(local.x));
-                const REAL logicalY = static_cast<REAL>(UnscalePx(local.y));
-                constexpr REAL dragSize = 64.0f;
-                graphics.DrawImage(dragged,
-                                   RectF(logicalX - dragSize / 2.0f, logicalY - dragSize / 2.0f,
-                                         dragSize, dragSize));
-                (void)dockClient;
-            }
-        }
-}
-
-// 灵动岛内容：收起态 / 展开态，以及 Morph 期间的错峰合成
-void RenderIslandContent(Graphics& graphics, int width, int height, const GraphicsPath& capsule) {
-    if ((!g_expanded && !g_islandAnimating) || IslandMorphProgress() < 0.08f) {
-        // 收起态只留 Wi-Fi 上下行：箭头固定在单元格左端，数值右对齐在等宽单元格里，
-        // 速率位数变化时整行不会左右抖动；未连接 Wi-Fi 时退化为单行居中提示。
-        if (!g_hasWifiAdapter) {
-            DrawText(graphics, L"Wi-Fi 未连接", 16.0f, 0.0f,
-                     static_cast<REAL>(width - 32), static_cast<REAL>(height), 12.5f,
-                     Color(236, 214, 219, 228), StringAlignmentCenter);
-        } else {
-            constexpr REAL cellWidth = 96.0f;
-            constexpr REAL cellGap = 8.0f;
-            const REAL contentLeft =
-                (static_cast<REAL>(width) - (cellWidth * 2.0f + cellGap)) / 2.0f;
-            const REAL cellHeight = static_cast<REAL>(height);
-            // 每列把"箭头+数值"当成一个整体居中，箭头和数字不会被拉开
-            DrawText(graphics, L"↓ " + FormatNetworkRate(g_networkInPerSecond),
-                     contentLeft, 0.0f, cellWidth, cellHeight, 12.5f,
-                     Color(238, 228, 233, 241), StringAlignmentCenter);
-            DrawText(graphics, L"↑ " + FormatNetworkRate(g_networkOutPerSecond),
-                     contentLeft + cellWidth + cellGap, 0.0f, cellWidth, cellHeight, 12.5f,
-                     Color(238, 228, 233, 241), StringAlignmentCenter);
-        }
-    } else {
-        const REAL morphProgress = IslandMorphProgress();
-        // 把展开态内容包成一个可绘制到任意目标（主画布或离屏层）的函数，
-        // 动画期间先画到离屏层再带 alpha 合成，做出"盒子先张开、内容随后浮现"的错峰。
-        auto drawIslandContent = [&](Graphics& canvasTarget) {
-            Graphics& graphics = canvasTarget;
-        DrawText(graphics, L"WinIsland", 16, 3, 170, 30, 15,
-                 ui::TextPrimary(), StringAlignmentNear, true);
-        DrawText(graphics, CurrentDate() + L"  " + CurrentTime(), 240, 3, 208, 30, 11.5f,
-                 ui::TextSecondary(), StringAlignmentFar);
-
-        // 分段控件：三等分铺满内容宽度，消除右侧空白；选中段只提亮，不再用蓝色药丸
-        static constexpr wchar_t* tabs[] = { L"总览", L"剪贴板", L"临时文件" };
-        constexpr REAL tabTrackX = 12.0f;
-        constexpr REAL tabTrackY = 38.0f;
-        constexpr REAL tabTrackW = 436.0f;
-        constexpr REAL tabTrackH = 27.0f;
-        constexpr REAL tabSegmentW = tabTrackW / 3.0f;
-        GraphicsPath tabTrack;
-        AddRoundRect(tabTrack, tabTrackX, tabTrackY, tabTrackW, tabTrackH, tabTrackH / 2.0f);
-        SolidBrush tabTrackBrush(Color(22, 255, 255, 255));
-        graphics.FillPath(&tabTrackBrush, &tabTrack);
-        for (int i = 0; i < 3; ++i) {
-            const REAL segmentX = tabTrackX + tabSegmentW * i;
-            const bool selected = static_cast<int>(g_islandPage) == i;
-            if (selected) {
-                GraphicsPath pill;
-                AddRoundRect(pill, segmentX + 3.0f, tabTrackY + 3.0f,
-                             tabSegmentW - 6.0f, tabTrackH - 6.0f, (tabTrackH - 6.0f) / 2.0f);
-                SolidBrush pillBrush(Color(48, 255, 255, 255));
-                graphics.FillPath(&pillBrush, &pill);
-            }
-            DrawText(graphics, tabs[i], segmentX, tabTrackY, tabSegmentW, tabTrackH, 11.5f,
-                     selected ? ui::TextPrimary() : ui::TextTertiary(),
-                     StringAlignmentCenter);
-        }
-
-        GraphicsPath playerCard;
-        AddRoundRect(playerCard, 12.0f, 70.0f, 436.0f, 84.0f, 15.0f);
-        SolidBrush playerBackground(Color(24, 255, 255, 255));
-        graphics.FillPath(&playerBackground, &playerCard);
-        GraphicsPath coverFrame;
-        AddRoundRect(coverFrame, 22.0f, 80.0f, 64.0f, 64.0f, 11.0f);
-        SolidBrush coverBackground(Color(40, 255, 255, 255));
-        graphics.FillPath(&coverBackground, &coverFrame);
-        if (g_albumArt) {
-            graphics.DrawImage(g_albumArt, RectF(22.0f, 80.0f, 64.0f, 64.0f));
-        } else {
-            DrawText(graphics, L"♪", 22, 80, 64, 64, 26,
-                     Color(190, 255, 255, 255), StringAlignmentCenter);
-        }
-        DrawText(graphics, g_trackTitle.empty() ? L"暂无正在播放的歌曲" : g_trackTitle,
-                 98, 80, 248, 22, 13.5f, ui::TextPrimary(),
-                 StringAlignmentNear, true);
-        DrawText(graphics, !g_trackArtist.empty() ? g_trackArtist
-                         : (g_trackTitle.empty() ? L"播放音乐后会自动显示播放器信息"
-                                                 : L"播放器未提供歌手信息"),
-                 98, 103, 248, 18, 11, Color(176, 240, 244, 250), StringAlignmentNear);
-        DrawText(graphics, !g_trackAlbum.empty() ? g_trackAlbum
-                         : (g_trackTitle.empty() ? L"等待播放器提供信息"
-                                                 : (g_mediaPlaying ? L"正在播放" : L"已暂停")),
-                 98, 122, 248, 16, 9.5f, Color(132, 232, 238, 246), StringAlignmentNear);
-        DrawMediaControl(graphics, 360.0f, 112.0f, 0, false);
-        DrawMediaControl(graphics, 395.0f, 112.0f, 1, g_mediaPlaying);
-        DrawMediaControl(graphics, 430.0f, 112.0f, 2, false);
-
-        if (g_islandPage == IslandPage::Player) {
-            static const int logicalCores = [] {
-                SYSTEM_INFO info{};
-                GetSystemInfo(&info);
-                return static_cast<int>(info.dwNumberOfProcessors);
-            }();
-            DrawIslandCard(graphics, 12, 164, 138, 106, L"内存占用",
-                           std::to_wstring(g_memory.dwMemoryLoad) + L"%",
-                           MemoryDetailText(), static_cast<int>(g_memory.dwMemoryLoad));
-            DrawIslandCard(graphics, 161, 164, 138, 106, L"CPU 占用",
-                           std::to_wstring(g_cpuPercent) + L"%",
-                           std::to_wstring(logicalCores) + L" 逻辑核", g_cpuPercent);
-            std::wstring weatherText;
-            {
-                std::lock_guard<std::mutex> lock(g_weatherMutex);
-                weatherText = g_weatherText;
-            }
-            // 天气串格式为 "城市  温度°  描述"，拆成主值和补充两行分别排版
-            std::wstring city, temperature, description;
-            size_t first = weatherText.find(L"  ");
-            if (first != std::wstring::npos) {
-                size_t second = weatherText.find(L"  ", first + 2);
-                if (second != std::wstring::npos) {
-                    city = weatherText.substr(0, first);
-                    temperature = weatherText.substr(first + 2, second - first - 2);
-                    description = weatherText.substr(second + 2);
-                }
-            }
-            std::wstring weatherDetail = description;
-            if (!city.empty()) weatherDetail += L" · " + city;
-            DrawIslandCard(graphics, 310, 164, 138, 106, L"天气",
-                           temperature.empty() ? L"待更新" : temperature,
-                           weatherDetail.empty() ? weatherText : weatherDetail, -1);
-        } else if (g_islandPage == IslandPage::Clipboard) {
-            GraphicsPath card;
-            AddRoundRect(card, 12.0f, 164.0f, 436.0f, 106.0f, 14.0f);
-            SolidBrush cardFill(Color(26, 255, 255, 255));
-            graphics.FillPath(&cardFill, &card);
-            DrawText(graphics, L"剪贴板（仅本机临时显示）", 25, 173, 300, 16, 10.5f,
-                     Color(148, 255, 255, 255), StringAlignmentNear);
-            DrawText(graphics, g_clipboardText.empty() ? L"剪贴板为空" : g_clipboardText,
-                     25, 191, 298, 40, 12.5f, Color(238, 242, 246, 252), StringAlignmentNear,
-                     false, true);
-            DrawPillButton(graphics, 330.0f, 234.0f, 105.0f, 26.0f, L"复制当前内容");
-        } else {
-            GraphicsPath card;
-            AddRoundRect(card, 12.0f, 164.0f, 436.0f, 106.0f, 14.0f);
-            SolidBrush cardFill(Color(26, 255, 255, 255));
-            graphics.FillPath(&cardFill, &card);
-            const std::wstring label = g_tempFiles.empty()
-                ? L"临时目录中没有可显示的文件"
-                : L"最近更新的临时文件（点击打开）";
-            DrawText(graphics, label, 25, 173, 300, 16, 10.5f,
-                     Color(148, 255, 255, 255), StringAlignmentNear);
-            for (size_t i = 0; i < std::min<size_t>(2, g_tempFiles.size()); ++i) {
-                DrawText(graphics, g_tempFiles[i], 25, 191 + static_cast<REAL>(i) * 20,
-                         392, 18, 10.5f, Color(232, 246, 249, 255), StringAlignmentNear);
-            }
-            DrawPillButton(graphics, 318.0f, 234.0f, 118.0f, 26.0f, L"打开临时文件夹");
-        }
-        };
-        if (!g_islandAnimating) {
-            drawIslandContent(graphics);
-        } else {
-            // 错峰：进度 45% 之前胶囊单独长大，之后内容淡入并上移 6px 归位
-            const REAL alpha = std::clamp((morphProgress - 0.45f) / 0.55f, 0.0f, 1.0f);
-            if (alpha > 0.02f) {
-                Bitmap layer(width, height, PixelFormat32bppPARGB);
-                {
-                    Graphics layerGraphics(&layer);
-                    layerGraphics.SetSmoothingMode(SmoothingModeAntiAlias);
-                    layerGraphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-                    layerGraphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-                    layerGraphics.Clear(Color(0, 0, 0, 0));
-                    drawIslandContent(layerGraphics);
-                }
-                ImageAttributes attributes;
-                ColorMatrix matrix = {
-                    alpha, 0.0f, 0.0f, 0.0f, 0.0f,
-                    0.0f, alpha, 0.0f, 0.0f, 0.0f,
-                    0.0f, 0.0f, alpha, 0.0f, 0.0f,
-                    0.0f, 0.0f, 0.0f, alpha, 0.0f,
-                    0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-                attributes.SetColorMatrix(&matrix, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
-                const REAL offsetY = (1.0f - alpha) * 6.0f;
-                graphics.SetClip(&capsule, CombineModeIntersect);
-                graphics.DrawImage(&layer, RectF(0.0f, offsetY, static_cast<REAL>(width),
-                                                 static_cast<REAL>(height)),
-                                   0.0f, 0.0f, static_cast<REAL>(width),
-                                   static_cast<REAL>(height), UnitPixel, &attributes);
-            }
-        }
-    }
-}
 
 void Render(HWND window, WindowKind kind) {
     if (!window) return;
@@ -2553,7 +1072,12 @@ void Render(HWND window, WindowKind kind) {
     }
     const int physicalWidth = ScalePx(width);
     const int physicalHeight = ScalePx(height);
-    Bitmap canvas(physicalWidth, physicalHeight, PixelFormat32bppPARGB);
+    // 直接画进分层窗口复用的 DIB，省掉每帧新建整张 Bitmap + LockBits 拷贝
+    if (!g_layeredSurface.Ensure(physicalWidth, physicalHeight)) return;
+    {
+    Bitmap canvas(physicalWidth, physicalHeight, g_layeredSurface.width * 4,
+                  PixelFormat32bppPARGB, static_cast<BYTE*>(g_layeredSurface.bits));
+    if (canvas.GetLastStatus() != Ok) return;
     Graphics graphics(&canvas);
     graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     // Layered windows use alpha blending; ClearType would add colored subpixel fringes.
@@ -2563,6 +1087,15 @@ void Render(HWND window, WindowKind kind) {
     graphics.Clear(Color(0, 0, 0, 0));
     // 缩放后所有布局代码仍按 96dpi 的逻辑坐标书写
     if (g_uiScale != 1.0f) graphics.ScaleTransform(g_uiScale, g_uiScale);
+    if (kind == WindowKind::Dock) {
+        // 分层窗口里 alpha=0 的像素会让鼠标点击穿透到下层。
+        // Dock 的玻璃只在中间一条，上下留白是全透明的，点击落到那里就会被桌面接走，
+        // 表现为"点图标完全没反应"。这里铺一层 alpha=1 的近透明底色：
+        // 肉眼看不出来，但整块窗口都能接收鼠标消息。
+        SolidBrush hitArea(Color(1, 0, 0, 0));
+        graphics.FillRectangle(&hitArea, 0.0f, 0.0f,
+                               static_cast<REAL>(width), static_cast<REAL>(height));
+    }
 
     GraphicsPath capsule;
     REAL islandCapsuleX = 0.0f;
@@ -2619,30 +1152,17 @@ void Render(HWND window, WindowKind kind) {
         RenderIslandContent(graphics, width, height, capsule);
     }
 
-    BitmapData data{};
-    Rect rect(0, 0, physicalWidth, physicalHeight);
-    if (canvas.LockBits(&rect, ImageLockModeRead, PixelFormat32bppPARGB, &data) != Ok) return;
-
-    if (g_layeredSurface.Ensure(physicalWidth, physicalHeight)) {
-        auto* destination = static_cast<unsigned char*>(g_layeredSurface.bits);
-        auto* source = static_cast<unsigned char*>(data.Scan0);
-        const int rowBytes = physicalWidth * 4;
-        const int destinationStride = g_layeredSurface.width * 4;
-        for (int row = 0; row < physicalHeight; ++row) {
-            memcpy(destination + row * destinationStride, source + row * data.Stride, rowBytes);
-        }
-        POINT destinationPoint{};
-        RECT windowRect{};
-        GetWindowRect(window, &windowRect);
-        destinationPoint.x = windowRect.left;
-        destinationPoint.y = windowRect.top;
-        SIZE size{ physicalWidth, physicalHeight };
-        POINT sourcePoint{ 0, 0 };
-        BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(window, g_layeredSurface.screen, &destinationPoint, &size,
-                            g_layeredSurface.memory, &sourcePoint, 0, &blend, ULW_ALPHA);
-    }
-    canvas.UnlockBits(&data);
+    }  // Graphics 析构后再把 DIB 交给分层窗口
+    POINT destinationPoint{};
+    RECT windowRect{};
+    GetWindowRect(window, &windowRect);
+    destinationPoint.x = windowRect.left;
+    destinationPoint.y = windowRect.top;
+    SIZE size{ physicalWidth, physicalHeight };
+    POINT sourcePoint{ 0, 0 };
+    BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(window, g_layeredSurface.screen, &destinationPoint, &size,
+                        g_layeredSurface.memory, &sourcePoint, 0, &blend, ULW_ALPHA);
 }
 
 void CloseAllWindows() {
@@ -2702,7 +1222,13 @@ void RemoveDockApplication(int index) {
     if (index < 0 || index >= static_cast<int>(g_dockItems.size())) return;
     g_dockItems.erase(g_dockItems.begin() + index);
     g_dockHoverX = -1;
-    ReloadDockIcons();
+    // 只释放被删除的那个图标，其余图标不必向 Shell 重新读取
+    if (g_dockIcons.size() == g_dockItems.size() + 1) {
+        delete g_dockIcons[index];
+        g_dockIcons.erase(g_dockIcons.begin() + index);
+    } else {
+        ReloadDockIcons();
+    }
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
@@ -2889,11 +1415,8 @@ std::wstring MarkdownToPlainText(const std::string& utf8) {
 }
 
 std::wstring ReadmePath() {
-    const std::wstring settings = SettingsFile();
-    if (settings.empty()) return L"";
-    const size_t separator = settings.find_last_of(L"\\/");
-    if (separator == std::wstring::npos) return L"";
-    return settings.substr(0, separator + 1) + L"README.md";
+    const std::wstring directory = ExecutableDirectory();
+    return directory.empty() ? L"" : directory + L"README.md";
 }
 
 // 用只读多行编辑框显示说明：可选中复制，自带滚动条
@@ -3091,7 +1614,7 @@ void ShowContextMenu(HWND owner) {
     // 界面缩放：自动（按分辨率）/ 固定几档，重启后生效
     HMENU scaleMenu = CreatePopupMenu();
     const int currentScale = static_cast<int>(std::lround(g_uiScale * 100.0f));
-    const int configured = GetPrivateProfileIntW(L"Appearance", L"UiScale", 0, SettingsFile().c_str());
+    const int configured = g_uiScaleConfigured;
     AppendMenuW(scaleMenu, MF_STRING | (configured == 0 ? MF_CHECKED : 0),
                 kScaleAuto, L"自动（按分辨率）");
     struct { UINT id; int percent; } scaleItems[] = {
@@ -3157,9 +1680,8 @@ void ShowContextMenu(HWND owner) {
         else if (selected == kScale150) percent = 150;
         else if (selected == kScale175) percent = 175;
         else if (selected == kScale200) percent = 200;
-        wchar_t value[8]{};
-        swprintf_s(value, L"%d", percent);
-        WritePrivateProfileStringW(L"Appearance", L"UiScale", value, SettingsFile().c_str());
+        g_uiScaleConfigured = percent;
+        SaveSettings();
         MessageBoxW(owner,
                     percent == 0 ? L"界面缩放已设为自动。\n重启 MacIsland 后生效。"
                                  : L"界面缩放已保存。\n重启 MacIsland 后生效。",
@@ -3186,6 +1708,14 @@ void LogLaunch(const wchar_t* format, ...) {
     if (slash == std::wstring::npos) return;
     log.resize(slash + 1);
     log += L"dock-launch.log";
+    // 超过 256KB 轮转一份，避免日志无限增长
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (GetFileAttributesExW(log.c_str(), GetFileExInfoStandard, &attributes) &&
+        attributes.nFileSizeHigh == 0 && attributes.nFileSizeLow > 256 * 1024) {
+        const std::wstring previous = log + L".1";
+        DeleteFileW(previous.c_str());
+        MoveFileExW(log.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
     FILE* f = nullptr;
     if (_wfopen_s(&f, log.c_str(), L"a, ccs=UTF-8") != 0 || !f) return;
     va_list args;
@@ -3228,6 +1758,22 @@ bool ResolveShortcut(const std::wstring& shortcutPath, std::wstring& target,
     return ok;
 }
 
+void ActivateDockEntry(HWND owner, int index);
+void LaunchDockCommandDirect(const std::wstring& command);
+void StartLaunchTarget(const std::wstring& target);
+int LaunchHelperMain(const std::wstring& target);
+
+// 微信经 shell 快捷方式启动会崩溃（实测 0x80000003），对它优先直接启动目标 exe。
+// 企业微信同样会崩，但直接启动也会崩；实测经 Shell.Application COM 启动正常，
+// 所以企业微信交给 COM 路径处理。
+bool ShortcutPrefersDirectLaunch(const std::wstring& shortcut) {
+    std::wstring target, workingDir, arguments;
+    if (!ResolveShortcut(shortcut, target, workingDir, arguments)) return false;
+    const size_t slash = target.find_last_of(L"\\/");
+    const std::wstring name = slash == std::wstring::npos ? target : target.substr(slash + 1);
+    return _wcsicmp(name.c_str(), L"Weixin.exe") == 0;
+}
+
 void ActivateDockEntry(HWND owner, int index) {
     if (index < 0 || index >= static_cast<int>(g_dockItems.size())) return;
     if (g_dockItems[index].type == DockEntryType::Folder) {
@@ -3239,7 +1785,12 @@ void ActivateDockEntry(HWND owner, int index) {
     LogLaunch(L"[%d] %ls -> [%ls]", index, g_dockItems[index].name.c_str(), command.c_str());
     if (command.empty()) return;
 
-    // .lnk：解析后直接启动真实 exe（绕开会崩溃的 shell 快捷方式路径）
+    // 所有启动统一交给脱离宿主 job 的助手进程（shell 语义 + 崩溃回退）
+    StartLaunchTarget(command);
+}
+
+// 解析 .lnk 后直接启动目标 exe（部分程序经 shell 快捷方式启动会崩溃，作为回退路径）
+void LaunchDockCommandDirect(const std::wstring& command) {
     if (command.size() > 4 && _wcsicmp(command.c_str() + command.size() - 4, L".lnk") == 0) {
         std::wstring target, workingDir, arguments;
         const bool resolved = ResolveShortcut(command, target, workingDir, arguments);
@@ -3255,23 +1806,218 @@ void ActivateDockEntry(HWND owner, int index) {
             if (!arguments.empty()) cmdLine += L" " + arguments;
             STARTUPINFOW startup{ sizeof(startup) };
             PROCESS_INFORMATION process{};
-            if (CreateProcessW(target.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, 0,
-                               nullptr, workingDir.empty() ? nullptr : workingDir.c_str(),
-                               &startup, &process)) {
+            // CREATE_BREAKAWAY_FROM_JOB：让新进程脱离本进程所在的 job object。
+            // 否则宿主进程（或它的 job）结束时，被启动的程序会被系统一并终止。
+            // 某些环境不允许 breakaway，失败时退回普通启动。
+            DWORD flags = CREATE_BREAKAWAY_FROM_JOB;
+            BOOL started = CreateProcessW(target.c_str(), cmdLine.data(), nullptr, nullptr,
+                                          FALSE, flags, nullptr, workingDir.empty() ? nullptr
+                                                                                   : workingDir.c_str(),
+                                          &startup, &process);
+            if (!started) {
+                started = CreateProcessW(target.c_str(), cmdLine.data(), nullptr, nullptr,
+                                         FALSE, 0, nullptr,
+                                         workingDir.empty() ? nullptr : workingDir.c_str(),
+                                         &startup, &process);
+            }
+            if (started) {
                 LogLaunch(L"  CreateProcess OK pid=%lu", process.dwProcessId);
                 CloseHandle(process.hThread);
-                CloseHandle(process.hProcess);
+                // 起一个短命线程观察它是否立刻退出，把退出码记进日志，
+                // 便于区分"启动失败"与"启动后自己崩溃"。
+                {
+                    const DWORD watchedPid = process.dwProcessId;
+                    HANDLE watched = process.hProcess;
+                    std::thread([watched, watchedPid]() {
+                        const DWORD wait = WaitForSingleObject(watched, 5000);
+                        if (wait == WAIT_OBJECT_0) {
+                            DWORD code = 0;
+                            GetExitCodeProcess(watched, &code);
+                            LogLaunch(L"  pid=%lu exited early code=0x%08lX",
+                                      watchedPid, code);
+                        }
+                        CloseHandle(watched);
+                    }).detach();
+                }
                 return;
             }
             LogLaunch(L"  CreateProcess FAILED err=%lu", GetLastError());
         }
     }
 
-    const HINSTANCE shellResult = ShellExecuteW(owner, L"open", command.c_str(),
+    const HINSTANCE shellResult = ShellExecuteW(g_dock, L"open", command.c_str(),
                                                 nullptr, nullptr, SW_SHOWNORMAL);
     LogLaunch(L"  ShellExecute ret=%lld",
               static_cast<long long>(reinterpret_cast<INT_PTR>(shellResult)));
 }
+
+// shellapi.h 把 ShellExecute 宏映射到 ShellExecuteW，会干扰 COM 接口的同名方法
+#undef ShellExecute
+
+// 让资源管理器（Shell.Application COM 服务器）自己启动目标：
+// 使用 shell 自己的环境与令牌，可避开宿主启动器注入的环境/DLL 问题。
+bool ShellExecuteViaCom(const std::wstring& target, HRESULT& resultOut) {
+    static const CLSID kShellApplication =
+        { 0x13709620, 0xC279, 0x11CE, { 0xA4, 0x9E, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+    IShellDispatch2* shell = nullptr;
+    const HRESULT created = CoCreateInstance(kShellApplication, nullptr, CLSCTX_ALL,
+                                             IID_IShellDispatch2,
+                                             reinterpret_cast<void**>(&shell));
+    if (FAILED(created) || !shell) {
+        resultOut = created;
+        return false;
+    }
+    VARIANT args, directory, operation, show;
+    VariantInit(&args);
+    VariantInit(&directory);
+    VariantInit(&operation);
+    VariantInit(&show);
+    args.vt = VT_BSTR; args.bstrVal = SysAllocString(L"");
+    directory.vt = VT_BSTR; directory.bstrVal = SysAllocString(L"");
+    operation.vt = VT_BSTR; operation.bstrVal = SysAllocString(L"open");
+    show.vt = VT_I4; show.lVal = SW_SHOWNORMAL;
+    BSTR file = SysAllocString(target.c_str());
+    const HRESULT result = shell->ShellExecute(file, args, directory, operation, show);
+    SysFreeString(file);
+    SysFreeString(args.bstrVal);
+    SysFreeString(directory.bstrVal);
+    SysFreeString(operation.bstrVal);
+    shell->Release();
+    resultOut = result;
+    return SUCCEEDED(result);
+}
+
+// ---- 启动助手：在脱离宿主 job 的小进程里执行 shell 启动 ----
+int LaunchHelperMain(const std::wstring& target) {
+    LogLaunch(L"[helper] target=[%ls]", target.c_str());
+    const bool comInitialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    const bool isShortcut =
+        target.size() > 4 && _wcsicmp(target.c_str() + target.size() - 4, L".lnk") == 0;
+    if (isShortcut && ShortcutPrefersDirectLaunch(target)) {
+        LogLaunch(L"  helper: direct-first");
+        LaunchDockCommandDirect(target);
+    } else {
+        std::wstring effective = target;
+        bool isFolderOpen = false;
+        if (!isShortcut && _wcsicmp(target.c_str(), L"explorer.exe") == 0) {
+            // 不再新起 explorer.exe（会 0xc0000142），改为让 shell 打开用户目录
+            isFolderOpen = true;
+            PWSTR profile = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DEFAULT,
+                                               nullptr, &profile)) && profile) {
+                effective = profile;
+                CoTaskMemFree(profile);
+            } else {
+                effective = L"C:\\";
+            }
+        }
+        HRESULT comResult = E_FAIL;
+        if (isFolderOpen) {
+            // 文件夹走 ShellExecuteEx 的 shell 打开流程（不是进程内 Shell.Application）
+            SHELLEXECUTEINFOW info{ sizeof(info) };
+            info.fMask = SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = L"open";
+            info.lpFile = effective.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            const BOOL ok = ShellExecuteExW(&info);
+            LogLaunch(L"  helper: folder open %s target=[%ls] err=%lu",
+                      ok ? L"OK" : L"FAILED", effective.c_str(), ok ? 0 : GetLastError());
+            if (!ok) {
+                comResult = E_FAIL;
+                if (ShellExecuteViaCom(effective, comResult)) {
+                    LogLaunch(L"  helper: folder fallback COM OK");
+                } else {
+                    LogLaunch(L"  helper: folder fallback COM FAILED hr=0x%08lX",
+                              static_cast<unsigned long>(comResult));
+                }
+            }
+        } else if (ShellExecuteViaCom(effective, comResult)) {
+            LogLaunch(L"  helper: shell COM OK target=[%ls]", effective.c_str());
+        } else {
+            LogLaunch(L"  helper: shell COM FAILED hr=0x%08lX; ShellExecuteEx fallback",
+                      static_cast<unsigned long>(comResult));
+            SHELLEXECUTEINFOW info{ sizeof(info) };
+            info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = L"open";
+            info.lpFile = effective.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            if (ShellExecuteExW(&info)) {
+                LogLaunch(L"  helper: ShellExecuteEx OK hProcess=%p", info.hProcess);
+                if (info.hProcess) {
+                    if (isShortcut) {
+                        // 快捷方式：进程若以崩溃码退出，回退到直接启动目标 exe
+                        const DWORD wait = WaitForSingleObject(info.hProcess, 3000);
+                        if (wait == WAIT_OBJECT_0) {
+                            DWORD code = 0;
+                            GetExitCodeProcess(info.hProcess, &code);
+                            LogLaunch(L"  helper: pid=%lu exited early code=0x%08lX",
+                                      GetProcessId(info.hProcess), code);
+                            if (code >= 0x80000000u) {
+                                LogLaunch(L"  helper: fallback direct");
+                                LaunchDockCommandDirect(target);
+                            }
+                        }
+                    }
+                    CloseHandle(info.hProcess);
+                }
+            } else {
+                LogLaunch(L"  helper: ShellExecuteEx FAILED err=%lu", GetLastError());
+                if (isShortcut) {
+                    LogLaunch(L"  helper: fallback direct");
+                    LaunchDockCommandDirect(target);
+                }
+            }
+        }
+    }
+    if (comInitialized) CoUninitialize();
+    return 0;
+}
+
+// 主进程用 CREATE_BREAKAWAY_FROM_JOB 启动助手，避免子进程继承宿主 job
+void StartLaunchTarget(const std::wstring& target) {
+    const bool isShortcut =
+        target.size() > 4 && _wcsicmp(target.c_str() + target.size() - 4, L".lnk") == 0;
+    auto fallback = [&target, isShortcut]() {
+        if (isShortcut) {
+            LaunchDockCommandDirect(target);
+        } else {
+            ShellExecuteW(g_dock, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    };
+
+    wchar_t exePath[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        fallback();
+        return;
+    }
+    std::wstring cmdLine =
+        L"\"" + std::wstring(exePath, length) + L"\" --launch \"" + target + L"\"";
+    // 助手使用一个确定存在的工作目录，避免宿主启动器留下无效 cwd
+    std::wstring helperDir(exePath, length);
+    const size_t separator = helperDir.find_last_of(L"\\/");
+    if (separator != std::wstring::npos) helperDir.resize(separator);
+    STARTUPINFOW startup{ sizeof(startup) };
+    PROCESS_INFORMATION process{};
+    DWORD flags = CREATE_BREAKAWAY_FROM_JOB;
+    BOOL started = CreateProcessW(exePath, cmdLine.data(), nullptr, nullptr, FALSE, flags,
+                                  nullptr, helperDir.c_str(), &startup, &process);
+    if (!started) {
+        LogLaunch(L"  helper breakaway failed err=%lu; retry without", GetLastError());
+        started = CreateProcessW(exePath, cmdLine.data(), nullptr, nullptr, FALSE, 0,
+                                 nullptr, helperDir.c_str(), &startup, &process);
+    }
+    if (started) {
+        LogLaunch(L"  helper started pid=%lu target=[%ls]", process.dwProcessId,
+                  target.c_str());
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    } else {
+        LogLaunch(L"  helper failed err=%lu; fallback", GetLastError());
+        fallback();
+    }
+}
+
 
 void ActivateDockSpecial(HWND owner, DockSpecial special) {
     switch (special) {
@@ -3291,6 +2037,12 @@ void ActivateDockSpecial(HWND owner, DockSpecial special) {
 void FinishDockDrag(int x) {
     if (g_dockDragSource < 0 || g_dockDragSource >= static_cast<int>(g_dockItems.size())) return;
     const int source = g_dockDragSource;
+    // 长按后在原图标附近松手（没有拖到别的落点）：按一次点击处理，
+    // 避免用户按住超过长按阈值再松开时“点了没反应”。
+    if (g_dockDragTarget < 0 && std::abs(x - g_dockPressPoint.x) <= 6) {
+        ActivateDockEntry(g_dock, source);
+        return;
+    }
     if (g_dockDragTarget >= 0 && g_dockDragTarget != source &&
         std::abs(x - DockItemCenter(g_dockDragTarget)) <= kDockFolderDropRadius) {
         if (g_dockItems[g_dockDragTarget].type == DockEntryType::Folder) {
@@ -3331,6 +2083,15 @@ void ResetDockDragState() {
     if (GetCapture() == g_dock) ReleaseCapture();
 }
 
+// 顶部栏内容没变（同一分钟、电池状态不变）时不重绘整屏
+void RefreshMenuBarStatus() {
+    const std::wstring status =
+        BatteryText() + L"|" + CurrentDate() + L"|" + CurrentTime();
+    if (status == g_lastMenuBarStatus) return;
+    g_lastMenuBarStatus = status;
+    Render(g_menuBar, WindowKind::MenuBar);
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_NCHITTEST:
@@ -3361,32 +2122,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_MOUSEMOVE: {
         if (window == g_dockPopup) {
-            const int x = UnscalePx(GET_X_LPARAM(lParam));
-            const int y = UnscalePx(GET_Y_LPARAM(lParam));
-            // 拖拽状态完全由 kDockPopupPollTimerId 的光标轮询驱动，
-            // 这里只处理鼠标悬停高亮（拖拽中不吃掉消息，避免依赖消息到达顺序）。
-            if (g_popupDragSource >= 0) {
-                TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
-                TrackMouseEvent(&tracking);
-                return 0;
-            }
-            int hovered = -1;
-            for (size_t index = 0; index < g_dockPopupEntryRects.size(); ++index) {
-                if (PtInRect(&g_dockPopupEntryRects[index], POINT{ x, y })) {
-                    hovered = static_cast<int>(index);
-                    break;
-                }
-            }
-            const bool openDownloadsHover = g_dockPopupType == DockPopupType::Stack &&
-                PtInRect(&g_dockPopupMoreRect, POINT{ x, y });
-            if (hovered != g_dockPopupHoverIndex ||
-                openDownloadsHover != g_dockPopupOpenDownloadsHover) {
-                g_dockPopupHoverIndex = hovered;
-                g_dockPopupOpenDownloadsHover = openDownloadsHover;
-                RenderDockPopup(g_dockPopup);
-            }
-            TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, window, 0 };
-            TrackMouseEvent(&tracking);
+            DockPopupHandleMouseMove(UnscalePx(GET_X_LPARAM(lParam)),
+                                     UnscalePx(GET_Y_LPARAM(lParam)));
         } else if (window == g_menuBar) {
             const int hover = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
             if (hover != g_menuBarHoverItem) {
@@ -3420,9 +2157,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_MOUSELEAVE:
         if (window == g_dockPopup) {
-            g_dockPopupHoverIndex = -1;
-            g_dockPopupOpenDownloadsHover = false;
-            RenderDockPopup(g_dockPopup);
+            DockPopupHandleMouseLeave();
         } else if (window == g_menuBar) {
             g_menuBarHoverItem = -1;
             Render(g_menuBar, WindowKind::MenuBar);
@@ -3435,82 +2170,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         return 0;
     case WM_TIMER:
-        if (window == g_dock && wParam == kDockPopupPollTimerId && g_dockPopup) {
-            // 弹层是 WS_EX_NOACTIVATE 浮层，鼠标捕获不可靠：这里用光标轮询驱动拖拽，
-            // 完全不依赖 WM_MOUSEMOVE / WM_LBUTTONUP 能否送达。
-            if (g_popupDragSource >= 0) {
-                POINT cursor{};
-                if (GetCursorPos(&cursor)) {
-                    RECT popupRect{};
-                    GetWindowRect(g_dockPopup, &popupRect);
-                    POINT client = cursor;
-                    ScreenToClient(g_dockPopup, &client);
-                    const int localX = UnscalePx(client.x);
-                    const int localY = UnscalePx(client.y);
-
-                    if (!g_popupDragging) {
-                        if (std::abs(cursor.x - g_popupDragOrigin.x) > 4 ||
-                            std::abs(cursor.y - g_popupDragOrigin.y) > 4) {
-                            g_popupDragging = true;
-                            g_dockPopupHoverIndex = -1;
-                            // 拖动开始就把 Dock 提到弹层之上：光标一旦移动到 Dock 区域，
-                            // 落点图标才不会被弹层玻璃挡住。
-                            RaiseDockOverPopup(true);
-                        }
-                    }
-                    if (g_popupDragging) {
-                        g_popupDragPoint = POINT{ localX, localY };
-                        g_popupDragTarget = DockPopupEntryAt(localX, localY);
-                        g_popupDragOutside = !PtInRect(&popupRect, cursor);
-                        // 只有在 Dock 区域上方才需要盖住弹层，避免挡住弹层本身的内容
-                        RECT dockRect{};
-                        const bool overDock = g_dock && GetWindowRect(g_dock, &dockRect) &&
-                            PtInRect(&dockRect, cursor) != FALSE;
-                        // 记录光标在 Dock 客户区的位置，供 Dock 绘制插入标记
-                        if (overDock) {
-                            POINT dockClient = cursor;
-                            ScreenToClient(g_dock, &dockClient);
-                            g_popupDragDockX = UnscalePx(dockClient.x);
-                        } else {
-                            g_popupDragDockX = -1;
-                        }
-                        // Dock 被提到弹层之上时，拖动图标必须交给 Dock 绘制，否则会被挡住
-                        g_popupDragOverDock = g_popupDragOutside && overDock;
-                        RaiseDockOverPopup(g_popupDragOverDock);
-                        RenderDockPopup(g_dockPopup);
-                        if (g_dock) Render(g_dock, WindowKind::Dock);
-                        // 左键是否还按着：只认 DOWN/UP 消息推断出来的 g_dockButtonHeld。
-                        // 不能用 GetAsyncKeyState——这台机器上它恒为 0，
-                        // 会让拖拽在建立的第一帧就被判成"已松手"。
-                        if (!g_dockButtonHeld) {
-                            const int source = g_popupDragSource;
-                            const int target = g_popupDragTarget;
-                            const bool outside = g_popupDragOutside;
-                            ResetPopupDragState();
-                            if (outside) {
-                                CommitPopupDragOut(source);
-                            } else if (target >= 0 && target != source) {
-                                CommitPopupReorder(source, target);
-                            } else if (g_dockPopup) {
-                                RenderDockPopup(g_dockPopup);
-                            }
-                        }
-                    }
-                }
-                return 0;
-            }
-            POINT cursor{};
-            RECT popupRect{};
-            RECT dockRect{};
-            GetCursorPos(&cursor);
-            GetWindowRect(g_dockPopup, &popupRect);
-            GetWindowRect(g_dock, &dockRect);
-            if (!PtInRect(&popupRect, cursor) && !PtInRect(&dockRect, cursor)) {
-                CloseDockPopup();
-            }
+        if (window == g_dock && wParam == kDockPopupPollTimerId) {
+            DockPopupHandleTimer();
             return 0;
         }
-        if (window == g_dock && wParam == kDockDragPollTimerId && g_dockDragging) {
+        if (window == g_dock && wParam == kDockDragPollTimerId) {
+            // 定时器必须按 ID 无条件收口：若拖拽状态已被清掉却让消息落到末尾的
+            // 默认分支，就会每秒 60 次全量重绘 + GetIfTable2。
+            if (!g_dockDragging) {
+                KillTimer(g_dock, kDockDragPollTimerId);
+                return 0;
+            }
             POINT cursor{};
             GetCursorPos(&cursor);
             ScreenToClient(g_dock, &cursor);
@@ -3542,7 +2212,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 g_dockDragY = cursor.y;
                 g_dockHoverX = cursor.x;
                 SetTimer(g_dock, kDockDragPollTimerId, kDockDragPollMs, nullptr);
-                SetCapture(g_dock);
+                // 按下时已经捕获；重复 SetCapture 在本机会触发一次 WM_CAPTURECHANGED，
+                // 让拖拽刚开始就被取消。
+                if (GetCapture() != g_dock) SetCapture(g_dock);
                 Render(g_dock, WindowKind::Dock);
             }
             return 0;
@@ -3599,6 +2271,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             return 0;
         }
+        // 走到这里的只应该是每秒的系统状态定时器；其它 id 一旦状态门控失效就收口，
+        // 避免落入下面每秒一次的全量刷新。
+        if (wParam != kTimerId) return 0;
         UpdateSystemStats();
         if (g_expanded && GetTickCount64() - g_lastTempUpdate >= 60000) {
             RefreshTempFiles();
@@ -3614,35 +2289,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             FetchWeatherAsync();
         }
         Render(g_window, WindowKind::Island);
-        Render(g_menuBar, WindowKind::MenuBar);
-        Render(g_dock, WindowKind::Dock);
+        // 顶部栏只显示到分钟、电池变化也很慢：状态串没变就不必每秒重绘整屏。
+        // Dock 的内容与时间无关，只在交互/配置变化时由各自路径重绘。
+        RefreshMenuBarStatus();
         return 0;
     case WM_LBUTTONDOWN: {
         if (window == g_dockPopup) {
-            // 弹层里按下：记住起点，移动超过阈值才算拖拽（避免和"点击打开"抢事件）
-            const int x = UnscalePx(GET_X_LPARAM(lParam));
-            const int y = UnscalePx(GET_Y_LPARAM(lParam));
-            if (g_dockPopupType == DockPopupType::Folder) {
-                const int index = DockPopupEntryAt(x, y);
-                if (index >= 0) {
-                    g_popupDragSource = index;
-                    g_popupDragTarget = index;
-                    g_popupDragPoint = POINT{ x, y };
-                    // 记录按下时的屏幕坐标：拖拽判定全程使用屏幕坐标，避免 DPI 换算误差
-                    POINT origin{ x, y };
-                    ClientToScreen(g_dockPopup, &origin);
-                    g_popupDragOrigin = origin;
-                    g_popupDragging = false;
-                    g_popupDragOutside = false;
-                    g_dockButtonHeld = true;
-                    SetCapture(g_dockPopup);
-                    return 0;
-                }
-            }
+            DockPopupHandleLButtonDown(UnscalePx(GET_X_LPARAM(lParam)),
+                                       UnscalePx(GET_Y_LPARAM(lParam)));
             return 0;
         }
         if (window == g_dock) {
             CloseDockPopup();
+            // 上一次拖拽若因捕获丢失而卡住，16ms 轮询可能还在跑：新按下时先停掉
+            KillTimer(g_dock, kDockDragPollTimerId);
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
             g_dockPressedIndex = y >= 20 && y <= kDockH - 3 ? DockEntryAtX(x) : -1;
@@ -3661,16 +2321,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_LBUTTONUP: {
         if (window == g_dockPopup) {
-            const int x = UnscalePx(GET_X_LPARAM(lParam));
-            const int y = UnscalePx(GET_Y_LPARAM(lParam));
-            g_dockButtonHeld = false;
-            // 拖拽中的松手由 kDockPopupPollTimerId 的光标轮询收尾（它能看到真实按键状态）。
-            // 这里只处理"没构成拖拽"的情况：交给点击逻辑。
-            if (g_popupDragSource >= 0) {
-                return 0;
-            }
-            ResetPopupDragState();
-            HandleDockPopupClick(x, y);
+            DockPopupHandleLButtonUp(UnscalePx(GET_X_LPARAM(lParam)),
+                                     UnscalePx(GET_Y_LPARAM(lParam)));
         } else if (window == g_menuBar) {
             const int item = MenuBarItemAtX(UnscalePx(GET_X_LPARAM(lParam)));
             if (item >= 0) ShowMenuBarPopup(item);
@@ -3705,12 +2357,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             KillTimer(g_dock, kDockLongPressTimerId);
             const int x = UnscalePx(GET_X_LPARAM(lParam));
             const int y = UnscalePx(GET_Y_LPARAM(lParam));
+            // 只有"按下和松开几乎在同一位置"才算点击：按下某个图标后拖到右侧固定项
+            // 再松手（未触发长按拖动）不该打开 Stack / 下载 / 回收站。
+            const bool pressedHere = std::abs(x - g_dockPressPoint.x) <= 6 &&
+                                     std::abs(y - g_dockPressPoint.y) <= 6;
             if (g_dockDragging) {
                 FinishDockDrag(x);
-            } else if (g_dockPressedIndex >= 0 &&
+            } else if (g_dockPressedIndex >= 0 && pressedHere &&
                        DockEntryAtX(x) == g_dockPressedIndex && y >= 20 && y <= kDockH - 3) {
                 ActivateDockEntry(window, g_dockPressedIndex);
-            } else if (y >= 20 && y <= kDockH - 3) {
+            } else if (g_dockPressedIndex < 0 && pressedHere &&
+                       y >= 20 && y <= kDockH - 3) {
                 ActivateDockSpecial(window, DockSpecialAtX(x));
             }
             ResetDockDragState();
@@ -3794,6 +2451,19 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             ShowDockPopupWindow();
         }
         return 0;
+    case WM_DPICHANGED: {
+        // 按新显示器 DPI 重算缩放并重排重绘：PMv2 下系统不会替我们拉伸窗口
+        const UINT dpi = HIWORD(wParam);
+        RecomputeUiScale(dpi, MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
+        UpdateWindowPosition(g_menuBar, WindowKind::MenuBar);
+        UpdateWindowPosition(g_dock, WindowKind::Dock);
+        UpdateWindowPosition(g_window, WindowKind::Island);
+        Render(g_menuBar, WindowKind::MenuBar);
+        Render(g_dock, WindowKind::Dock);
+        Render(g_window, WindowKind::Island);
+        if (g_dockPopup) ShowDockPopupWindow();
+        return 0;
+    }
     case WM_CLOSE:
         g_shuttingDown = true;
         CloseAllWindows();
@@ -3805,18 +2475,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         if (window == g_dock) {
-            if (!g_dockButtonHeld && g_dockDragging) {
-                POINT cursor{};
-                GetCursorPos(&cursor);
-                ScreenToClient(g_dock, &cursor);
-                cursor.x = UnscalePx(cursor.x);
-                cursor.y = UnscalePx(cursor.y);
-                UpdateDockDragPosition(cursor.x, cursor.y);
-                FinishDockDrag(cursor.x);
+            // 左键已松开时的捕获变化（正常松手后的自动释放）只做清理；
+            // 按住期间不要因为捕获变化取消拖拽——本机重复 SetCapture 会误触发这里。
+            if (!g_dockButtonHeld) {
+                const bool wasDragging = g_dockDragging;
                 ResetDockDragState();
-                Render(g_dock, WindowKind::Dock);
-            } else if (!g_dockButtonHeld) {
-                ResetDockDragState();
+                if (wasDragging) Render(g_dock, WindowKind::Dock);
             }
         }
         return 0;
@@ -3835,61 +2499,220 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         if (window == g_menuBar) g_menuBar = nullptr;
         if (window == g_dock) g_dock = nullptr;
-        if (window == g_dockPopup) {
-            g_dockPopup = nullptr;
-            KillTimer(g_dock, kDockPopupPollTimerId);
-            ReleaseDockPopupIcons();
-            g_dockPopupEntries.clear();
-            g_dockPopupType = DockPopupType::None;
-        }
+        if (window == g_dockPopup) DockPopupOnDestroy();
         if (!g_window && !g_menuBar && !g_dock) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
 }
+
+bool IsProcessElevated() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    const bool elevated =
+        GetTokenInformation(token, TokenElevation, &elevation, size, &size) &&
+        elevation.TokenIsElevated != 0;
+    CloseHandle(token);
+    return elevated;
+}
+
+// 以资源管理器（普通权限）的令牌重新启动自己。
+// 提权进程启动 explorer.exe 会报 0xc0000142，Electron/企业微信等也常在提权下崩溃。
+bool RelaunchSelfUnelevated(const std::wstring& executable) {
+    const HWND shell = GetShellWindow();
+    if (!shell) return false;
+    DWORD shellPid = 0;
+    GetWindowThreadProcessId(shell, &shellPid);
+    if (!shellPid) return false;
+    HANDLE shellProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
+    if (!shellProcess) return false;
+    HANDLE shellToken = nullptr;
+    if (!OpenProcessToken(shellProcess, TOKEN_DUPLICATE | TOKEN_QUERY, &shellToken)) {
+        CloseHandle(shellProcess);
+        return false;
+    }
+    HANDLE primaryToken = nullptr;
+    const bool duplicated = DuplicateTokenEx(
+        shellToken, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary,
+        &primaryToken) != FALSE;
+    CloseHandle(shellToken);
+    CloseHandle(shellProcess);
+    if (!duplicated) return false;
+
+    std::wstring directory = executable;
+    const size_t separator = directory.find_last_of(L"\\/");
+    if (separator != std::wstring::npos) directory.resize(separator);
+
+    STARTUPINFOW startup{ sizeof(startup) };
+    PROCESS_INFORMATION process{};
+    const BOOL started = CreateProcessWithTokenW(
+        primaryToken, LOGON_WITH_PROFILE, executable.c_str(), nullptr, 0, nullptr,
+        directory.empty() ? nullptr : directory.c_str(), &startup, &process);
+    const DWORD error = started ? 0 : GetLastError();
+    CloseHandle(primaryToken);
+    if (started) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    SetLastError(error);
+    return started != FALSE;
+}
+
+// 诊断：工作目录、令牌完整性/沙箱/受限令牌、父进程名
+void LogProcessDiagnostics() {
+    wchar_t cwd[MAX_PATH]{};
+    const DWORD cwdLength = GetCurrentDirectoryW(MAX_PATH, cwd);
+    DWORD integrity = 0xFFFFFFFF;
+    bool appContainer = false;
+    bool restricted = false;
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        BYTE buffer[256]{};
+        DWORD size = 0;
+        if (GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof(buffer), &size) &&
+            size >= sizeof(TOKEN_MANDATORY_LABEL)) {
+            auto* label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer);
+            if (label->Label.Sid) {
+                const UCHAR count = *GetSidSubAuthorityCount(label->Label.Sid);
+                if (count > 0) integrity = *GetSidSubAuthority(label->Label.Sid, count - 1);
+            }
+        }
+        DWORD value = 0;
+        if (GetTokenInformation(token, TokenIsAppContainer, &value, sizeof(value), &size)) {
+            appContainer = value != 0;
+        }
+        if (GetTokenInformation(token, TokenIsRestricted, &value, sizeof(value), &size)) {
+            restricted = value != 0;
+        }
+        CloseHandle(token);
+    }
+
+    std::wstring parentName;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        DWORD parentPid = 0;
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                if (entry.th32ProcessID == GetCurrentProcessId()) {
+                    parentPid = entry.th32ParentProcessID;
+                    break;
+                }
+            } while (Process32NextW(snapshot, &entry));
+        }
+        if (parentPid) {
+            entry.dwSize = sizeof(entry);
+            if (Process32FirstW(snapshot, &entry)) {
+                do {
+                    if (entry.th32ProcessID == parentPid) {
+                        parentName = entry.szExeFile;
+                        break;
+                    }
+                } while (Process32NextW(snapshot, &entry));
+            }
+        }
+        CloseHandle(snapshot);
+    }
+
+    LogLaunch(L"startup: cwd=[%ls] integrity=0x%08lX appContainer=%d restricted=%d parent=[%ls]",
+              cwdLength ? cwd : L"<invalid>", integrity, appContainer ? 1 : 0,
+              restricted ? 1 : 0, parentName.c_str());
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
+    // 快捷方式启动助手模式：不建窗口、不抢单实例，只在后台完成 shell 启动后退出
+    {
+        int helperArgc = 0;
+        wchar_t** helperArgs = CommandLineToArgvW(GetCommandLineW(), &helperArgc);
+        if (helperArgs) {
+            if (helperArgc >= 3 && _wcsicmp(helperArgs[1], L"--launch") == 0) {
+                const std::wstring target = helperArgs[2];
+                LocalFree(helperArgs);
+                return LaunchHelperMain(target);
+            }
+            LocalFree(helperArgs);
+        }
+    }
+
+    // 诊断：提权/作业对象状态。提权运行会让 explorer.exe（0xc0000142）、
+    // Electron 应用、企业微信等子进程异常，检测到提权时改用普通令牌重启。
+    BOOL inJob = FALSE;
+    IsProcessInJob(GetCurrentProcess(), nullptr, &inJob);
+    LogLaunch(L"startup: elevated=%d inJob=%d",
+              IsProcessElevated() ? 1 : 0, inJob ? 1 : 0);
+    if (inJob) {
+        JOBOBJECT_BASIC_UI_RESTRICTIONS restrictions{};
+        if (QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions,
+                                      &restrictions, sizeof(restrictions), nullptr)) {
+            LogLaunch(L"startup: job uiRestrictions=0x%08lX",
+                      restrictions.UIRestrictionsClass);
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        if (QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation,
+                                      &limits, sizeof(limits), nullptr)) {
+            LogLaunch(L"startup: job limits=0x%08lX active=%lu procMem=%llu jobMem=%llu",
+                      limits.BasicLimitInformation.LimitFlags,
+                      limits.BasicLimitInformation.ActiveProcessLimit,
+                      static_cast<unsigned long long>(limits.ProcessMemoryLimit),
+                      static_cast<unsigned long long>(limits.JobMemoryLimit));
+        }
+    }
+    LogProcessDiagnostics();
+    if (IsProcessElevated()) {
+        wchar_t exePath[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (length > 0 && length < MAX_PATH) {
+            LogLaunch(L"startup: relaunching with shell token");
+            if (RelaunchSelfUnelevated(std::wstring(exePath, length))) return 0;
+            LogLaunch(L"startup: relaunch failed err=%lu", GetLastError());
+        }
+    }
+
+    // 单实例：两份程序会同时写 dock.ini 并各自叠一套顶部栏/Dock
+    // MACISLAND_NO_SINGLETON 仅用于调试/自动化测试时并行运行第二份
+    wchar_t noSingleton[8]{};
+    const bool skipSingleton =
+        GetEnvironmentVariableW(L"MACISLAND_NO_SINGLETON", noSingleton, 8) > 0;
+    HANDLE singleInstance = skipSingleton ? nullptr :
+        CreateMutexW(nullptr, FALSE, L"Local\\MacIsland.SingleInstance");
+    if (singleInstance && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(singleInstance);
+        MessageBoxW(nullptr, L"MacIsland 已经在运行。", L"MacIsland",
+                    MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
     int argumentCount = 0;
     wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const UINT systemDpi = GetDpiForSystem();
     g_uiDpi = systemDpi ? systemDpi : 96;
-    g_uiScale = static_cast<REAL>(g_uiDpi) / 96.0f;
-    // 调试用：MACISLAND_UI_SCALE 可强制缩放倍数，方便在 100% 的屏幕上验证高 DPI 布局
+    LoadSettings();  // 先读配置：缩放档位来自 g_uiScaleConfigured
+    // 缩放优先级：调试环境变量 > settings.ini 固定档位 > 按分辨率自动
+    g_uiScaleMode = 0;
+    g_uiScaleOverride = 0.0f;
     wchar_t scaleOverride[32]{};
     if (GetEnvironmentVariableW(L"MACISLAND_UI_SCALE", scaleOverride, 32) > 0) {
         const double value = _wtof(scaleOverride);
-        if (value >= 0.5 && value <= 4.0) g_uiScale = static_cast<REAL>(value);
-    }
-    // 叠加"分辨率自适应"：大屏 + 低 DPI 时按比例放大，避免界面显得太小。
-    // settings.ini 的 UiScale 可强行指定（0 或缺失 = 自动）。
-    {
-        wchar_t settingsPath[MAX_PATH]{};
-        const DWORD length = GetModuleFileNameW(nullptr, settingsPath, MAX_PATH);
-        int configured = 0;
-        if (length > 0 && length < MAX_PATH) {
-            std::wstring path(settingsPath, length);
-            const size_t separator = path.find_last_of(L"\\/");
-            if (separator != std::wstring::npos) {
-                path.resize(separator + 1);
-                path += L"settings.ini";
-                configured = GetPrivateProfileIntW(L"Appearance", L"UiScale", 0, path.c_str());
-            }
-        }
-        if (configured >= 100 && configured <= 200) {
-            g_uiScale = static_cast<REAL>(configured) / 100.0f;
-        } else if (GetEnvironmentVariableW(L"MACISLAND_UI_SCALE", scaleOverride, 32) == 0) {
-            g_uiScale *= ComputeAutoUiScale();
+        if (value >= 0.5 && value <= 4.0) {
+            g_uiScaleMode = 2;
+            g_uiScaleOverride = static_cast<REAL>(value);
         }
     }
-    LoadSettings();
+    if (g_uiScaleMode == 0 && g_uiScaleConfigured >= 100 && g_uiScaleConfigured <= 200) {
+        g_uiScaleMode = 1;
+        g_uiScaleOverride = static_cast<REAL>(g_uiScaleConfigured) / 100.0f;
+    }
+    RecomputeUiScale(g_uiDpi);
     LoadDockItems();
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 3;
     GdiplusStartupInput gdiplusInput{};
     if (GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr) != Ok) {
         CoUninitialize();
+        if (singleInstance) CloseHandle(singleInstance);
         return 1;
     }
     LoadDockIcons();
@@ -3915,9 +2738,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::Island)));
     if (!g_window || !g_menuBar || !g_dock) {
         CloseAllWindows();
-        g_textCache.Clear();
+        ClearTextCache();
         g_layeredSurface.Release();
         GdiplusShutdown(g_gdiplusToken);
+        if (singleInstance) CloseHandle(singleInstance);
         return 2;
     }
 
@@ -3946,9 +2770,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     }
 
     ReleaseDockIcons();
-    g_textCache.Clear();
+    ClearTextCache();
     g_layeredSurface.Release();
     GdiplusShutdown(g_gdiplusToken);
     CoUninitialize();
+    if (singleInstance) CloseHandle(singleInstance);
     return static_cast<int>(message.wParam);
 }

@@ -15,6 +15,9 @@
 #include <vector>
 
 enum class DockEntryType { Application, Folder };
+enum class IslandPage { Player, Clipboard, TempFiles };
+enum class DockSpecial { None = -1, Stack = 0, Downloads = 1, RecycleBin = 2 };
+enum class DockPopupType { None, Folder, Stack };
 
 struct DockItem {
     std::wstring name;
@@ -23,6 +26,15 @@ struct DockItem {
     Gdiplus::Color color;
     wchar_t glyph;
     DockEntryType type = DockEntryType::Application;
+    std::vector<DockItem> children;
+};
+
+struct DockPopupEntry {
+    std::wstring name;
+    std::wstring path;
+    Gdiplus::Bitmap* icon = nullptr;
+    bool isFolder = false;
+    bool isDirectory = false;
     std::vector<DockItem> children;
 };
 
