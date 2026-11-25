@@ -52,7 +52,7 @@ MacIsland 是一款原生 Windows 桌面小工具，在屏幕上提供 macOS 风
 - “查看”可调整玻璃透明度并切换 Dock 显示。
 - “前往”可打开个人文件夹、桌面、文档和临时文件夹。
 - “窗口”可展开/收起灵动岛或显示 Dock；
-- “帮助”可打开内置的这份中文说明（在程序窗口内显示，不依赖系统的 `.md` 文件关联）。
+- “帮助”可打开内置的“使用说明”窗口：左侧是章节目录，右侧是排版后的正文，支持滚轮、PgUp/PgDn、Home/End 和 Esc 关闭；采用了 Miro 风格的白底、亮黄点缀与黑色胶囊导航，不依赖系统的 `.md` 文件关联。
 
 顶部栏只接收菜单文字区域的鼠标操作，不会拦截其他区域的桌面点击。
 
@@ -124,6 +124,7 @@ Dock 左侧是应用区，长按图标约 0.35 秒后可拖动；在图标之间
 | `icons.cpp` / `icons.h` | 从 Windows Shell 读取并缓存图标与缩略图 |
 | `weather.cpp` / `weather.h` | 天气查询（WinHTTP + JSON） |
 | `media.cpp` / `media.h` | Windows 媒体会话轮询与播放控制 |
+| `help.cpp` / `help.h` | 内置“使用说明”窗口：Markdown 解析、目录导航与 Miro 风格自绘排版 |
 | `ui_theme.h` / `render_state.h` | 共享视觉常量 / 渲染与弹层使用的状态声明 |
 | `app_window.h` / `app_dock.h` / `layered_surface.h` | 窗口种类、Dock 操作、分层窗口画布接口 |
 | `macisland_types.h` | 模块间共享的数据类型 |
@@ -131,7 +132,7 @@ Dock 左侧是应用区，长按图标约 0.35 秒后可拖动；在图标之间
 在 x64 开发者命令提示符中进入本目录并执行：
 
 ```bat
-cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe:MacIsland.exe MacIsland.cpp dock_popup.cpp render.cpp drawing.cpp dock_layout.cpp config.cpp weather.cpp icons.cpp media.cpp /link /SUBSYSTEM:WINDOWS
+cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe:MacIsland.exe MacIsland.cpp dock_popup.cpp render.cpp drawing.cpp dock_layout.cpp config.cpp weather.cpp icons.cpp media.cpp help.cpp /link /SUBSYSTEM:WINDOWS
 ```
 
 也可以直接运行目录下的 `build.bat`（脚本会自动调用 vcvars64 并把中间产物放到 `obj\`）。
