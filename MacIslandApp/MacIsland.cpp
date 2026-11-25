@@ -160,6 +160,7 @@ POINT g_dockPressPoint{};
 int g_dockDragX = -1;
 int g_dockDragY = -1;
 bool g_dockDragging = false;
+bool g_dockDragMoved = false;   // 本次拖拽中指针是否真正离开过按下点
 // 自己记左键是否按住：这套环境里 GetAsyncKeyState(VK_LBUTTON) 恒为 0，
 // 长按判定和拖动轮询只能靠 DOWN/UP 消息推断。
 bool g_dockButtonHeld = false;
@@ -1894,9 +1895,11 @@ void ActivateDockSpecial(HWND owner, DockSpecial special) {
 void FinishDockDrag(int x) {
     if (g_dockDragSource < 0 || g_dockDragSource >= static_cast<int>(g_dockItems.size())) return;
     const int source = g_dockDragSource;
-    // 长按后在原图标附近松手（没有拖到别的落点）：按一次点击处理，
-    // 避免用户按住超过长按阈值再松开时“点了没反应”。
-    if (g_dockDragTarget < 0 && std::abs(x - g_dockPressPoint.x) <= 6) {
+    // 长按后没动过就松手（没有拖到别的落点）：按一次点击处理，
+    // 避免用户按住超过长按阈值再松开时”点了没反应”。
+    // 必须用”整个拖拽过程中是否移动过”来判断，不能只看松开时的 x：
+    // 竖向拖动（x 不变）或拖走再拖回来时，只比 x 会把拖拽误判成点击、把应用打开。
+    if (g_dockDragTarget < 0 && !g_dockDragMoved) {
         ActivateDockEntry(g_dock, source);
         return;
     }
@@ -1922,6 +1925,9 @@ void UpdateDockDragPosition(int x, int y) {
     g_dockDragX = std::clamp(rawX, 0, DockLeftSectionWidth() - 24);
     g_dockDragY = y;
     g_dockHoverX = g_dockDragX;
+    if (std::abs(x - g_dockPressPoint.x) > 6 || std::abs(y - g_dockPressPoint.y) > 6) {
+        g_dockDragMoved = true;
+    }
     const int candidate = rawX < DockLeftSectionWidth()
         ? DockEntryAtX(g_dockDragX) : -1;
     g_dockDragTarget = candidate >= 0 && candidate != g_dockDragSource &&
@@ -1936,6 +1942,7 @@ void ResetDockDragState() {
     g_dockDragSource = -1;
     g_dockDragTarget = -1;
     g_dockDragging = false;
+    g_dockDragMoved = false;
     g_dockButtonHeld = false;
     if (GetCapture() == g_dock) ReleaseCapture();
 }
@@ -2116,6 +2123,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 cursor.x = UnscalePx(cursor.x);
                 cursor.y = UnscalePx(cursor.y);
                 g_dockDragging = true;
+                g_dockDragMoved = false;
                 g_dockDragSource = g_dockPressedIndex;
                 g_dockDragTarget = -1;
                 g_dockDragX = cursor.x;
@@ -2221,6 +2229,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             g_dockButtonHeld = true;
             g_dockPressPoint = POINT{ x, y };
             g_dockDragging = false;
+            g_dockDragMoved = false;
             g_dockDragSource = -1;
             g_dockDragTarget = -1;
             if (g_dockPressedIndex >= 0) {
@@ -2274,6 +2283,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             const bool pressedHere = std::abs(x - g_dockPressPoint.x) <= 6 &&
                                      std::abs(y - g_dockPressPoint.y) <= 6;
             if (g_dockDragging) {
+                // 用松开时的真实位置刷新一次拖拽状态，避免最后一段移动还没被
+                // WM_MOUSEMOVE / 轮询记录就松手，导致"移动过"被漏记
+                UpdateDockDragPosition(x, y);
                 FinishDockDrag(x);
             } else if (g_dockPressedIndex >= 0 && pressedHere &&
                        DockEntryAtX(x) == g_dockPressedIndex && y >= 20 && y <= kDockH - 3) {
