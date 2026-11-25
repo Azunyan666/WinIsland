@@ -41,6 +41,7 @@ extern bool g_hasNetworkAdapter;
 extern ULONGLONG g_networkInPerSecond;
 extern ULONGLONG g_networkOutPerSecond;
 extern MEMORYSTATUSEX g_memory;
+extern SYSTEM_POWER_STATUS g_power;
 extern int g_cpuPercent;
 extern std::mutex g_weatherMutex;
 extern std::wstring g_weatherText;

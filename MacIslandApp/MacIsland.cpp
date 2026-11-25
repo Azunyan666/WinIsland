@@ -844,13 +844,18 @@ std::wstring CurrentDate() {
     return text;
 }
 
+// 仅用于判断状态是否变化（顶部栏现在直接画电池图标）。
+// 必须带上"正在充电"标志：插电充满后 BatteryFlag 的充电位会变化，
+// 但 ACLineStatus 和电量都不变，否则闪电图标不会及时消失。
 std::wstring BatteryText() {
     if (g_power.BatteryFlag == 128 || g_power.BatteryLifePercent == 255) {
-        return L"未检测到电池";
+        return g_power.ACLineStatus == 1 ? L"接通电源" : L"未检测到电池";
     }
+    const bool charging = (g_power.BatteryFlag & 8) != 0;
+    const wchar_t* suffix = charging ? L"充电中"
+        : (g_power.ACLineStatus == 1 ? L"已充满" : L"使用电池");
     wchar_t text[48]{};
-    swprintf_s(text, L"%u%%  %s", static_cast<unsigned>(g_power.BatteryLifePercent),
-               g_power.ACLineStatus == 1 ? L"正在充电 / 接通电源" : L"使用电池");
+    swprintf_s(text, L"%u%% %s", static_cast<unsigned>(g_power.BatteryLifePercent), suffix);
     return text;
 }
 

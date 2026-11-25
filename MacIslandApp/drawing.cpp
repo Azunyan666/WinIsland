@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <string>
@@ -87,6 +88,80 @@ void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL
 
 void ClearTextCache() {
     g_textCache.Clear();
+}
+
+REAL MeasureTextWidth(Graphics& graphics, const std::wstring& text, REAL size, bool bold) {
+    Font* font = g_textCache.GetFont(size, bold);
+    if (!font || text.empty()) return 0;
+    StringFormat format{StringFormat::GenericTypographic()};
+    format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsNoWrap |
+                          StringFormatFlagsMeasureTrailingSpaces);
+    RectF bounds;
+    graphics.MeasureString(text.c_str(), static_cast<INT>(text.size()), font,
+                           PointF(0, 0), &format, &bounds);
+    return bounds.Width;
+}
+
+void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent,
+                       bool charging, bool hasBattery) {
+    const REAL bodyW = 34.0f;
+    const REAL bodyH = 16.0f;
+    const REAL nubW = 2.6f;
+    const REAL nubH = 6.5f;
+    const REAL boltGap = 3.0f;
+    const REAL boltW = 8.0f;
+    const REAL boltH = 17.0f;
+    const REAL totalW = bodyW + 1.0f + nubW + (charging ? boltGap + boltW : 0.0f);
+    const REAL bodyX = right - totalW;
+    const REAL bodyY = centerY - bodyH / 2.0f;
+
+    if (percent > 100) percent = 100;
+    if (percent < 0) percent = 0;
+
+    // 电池壳：内部整块浅色填充，数字直接画在电池里（对齐参考图）
+    GraphicsPath body;
+    AddRoundRect(body, bodyX, bodyY, bodyW, bodyH, 4.0f);
+    const Color fill = charging ? Color(52, 120, 226, 160)
+                                : Color(hasBattery ? 46 : 30, 255, 255, 255);
+    SolidBrush fillBrush(fill);
+    graphics.FillPath(&fillBrush, &body);
+    Pen outline(ui::TextPrimary(), 1.6f);
+    graphics.DrawPath(&outline, &body);
+
+    // 正极触点
+    GraphicsPath nub;
+    AddRoundRect(nub, bodyX + bodyW + 0.8f, centerY - nubH / 2.0f, nubW, nubH, 1.2f);
+    SolidBrush nubBrush(Color(232, 248, 250, 252));
+    graphics.FillPath(&nubBrush, &nub);
+
+    if (hasBattery) {
+        wchar_t digits[8]{};
+        swprintf_s(digits, L"%d", percent);
+        Color digitColor = ui::TextPrimary();
+        if (!charging) {
+            if (percent <= 10) digitColor = Color(255, 255, 118, 104);
+            else if (percent <= 20) digitColor = Color(255, 255, 192, 92);
+        }
+        DrawText(graphics, digits, bodyX + 2.0f, bodyY, bodyW - 4.0f, bodyH, 11.0f,
+                 digitColor, StringAlignmentCenter, true);
+    }
+
+    if (charging) {
+        const REAL boltX = bodyX + bodyW + 1.0f + nubW + boltGap;
+        const REAL boltY = centerY - boltH / 2.0f;
+        const PointF shape[] = {
+            PointF(boltX + boltW * 0.52f, boltY),
+            PointF(boltX + boltW * 0.03f, boltY + boltH * 0.58f),
+            PointF(boltX + boltW * 0.40f, boltY + boltH * 0.58f),
+            PointF(boltX + boltW * 0.30f, boltY + boltH),
+            PointF(boltX + boltW * 0.97f, boltY + boltH * 0.40f),
+            PointF(boltX + boltW * 0.58f, boltY + boltH * 0.40f),
+        };
+        GraphicsPath bolt;
+        bolt.AddPolygon(shape, 6);
+        SolidBrush boltBrush(Color(255, 76, 217, 100));
+        graphics.FillPath(&boltBrush, &bolt);
+    }
 }
 
 void DrawWindowsLogo(Graphics& graphics, REAL x, REAL y, REAL size, Color color) {

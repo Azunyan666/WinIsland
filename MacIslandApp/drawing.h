@@ -27,6 +27,16 @@ void DrawText(Gdiplus::Graphics& graphics, const std::wstring& text,
 void DrawWindowsLogo(Gdiplus::Graphics& graphics, Gdiplus::REAL x, Gdiplus::REAL y,
                      Gdiplus::REAL size, Gdiplus::Color color);
 
+// 用现有字体缓存测量单行文本宽度（顶部栏排右侧状态用）
+Gdiplus::REAL MeasureTextWidth(Gdiplus::Graphics& graphics, const std::wstring& text,
+                               Gdiplus::REAL size, bool bold = false);
+
+// 顶部栏电池：电量数字画在电池内部；充电时右侧画绿色闪电。
+// right 为整组图标右边缘，centerY 为垂直中心；hasBattery 为 false 时只画闪电。
+void DrawBatteryStatus(Gdiplus::Graphics& graphics, Gdiplus::REAL right,
+                       Gdiplus::REAL centerY, int percent, bool charging,
+                       bool hasBattery);
+
 void DrawMediaControl(Gdiplus::Graphics& graphics, Gdiplus::REAL centerX,
                       Gdiplus::REAL centerY, int kind, bool playing);
 

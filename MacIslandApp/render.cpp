@@ -28,12 +28,25 @@ void RenderMenuBarContent(Graphics& graphics, int width, int height) {
                  static_cast<REAL>(item.width) - 14.0f, 30.0f, ui::TextBody,
                  ui::TextPrimary(), StringAlignmentCenter);
     }
-    // 右侧状态用同一个字号和圆点分隔；窄屏只留时间，避免和菜单文字挤在一起
-    std::wstring status = BatteryText();
-    status += L"   ·   " + CurrentDate() + L"   ·   " + CurrentTime();
-    if (width < 1200) status = CurrentTime();
-    DrawText(graphics, status, static_cast<REAL>(width) - 476.0f, 1.0f, 460.0f, 30.0f,
+    // 右侧状态：电池图标（数字画在电池内，充电时右侧是绿色闪电）+ 日期时间。
+    // 窄屏只留时间，避免和菜单文字挤在一起。
+    const REAL rightEdge = static_cast<REAL>(width) - 16.0f;
+    std::wstring tail = CurrentDate() + L"   ·   " + CurrentTime();
+    if (width < 1200) tail = CurrentTime();
+    const REAL tailWidth = MeasureTextWidth(graphics, tail, ui::TextBody);
+    // 测量值比实际排版盒略窄，宽度多留一点，否则最后一个数字会被省略号截掉
+    DrawText(graphics, tail, rightEdge - tailWidth - 16.0f, 1.0f, tailWidth + 16.0f, 30.0f,
              ui::TextBody, ui::TextSecondary(), StringAlignmentFar);
+
+    const bool hasBattery =
+        g_power.BatteryFlag != 128 && g_power.BatteryLifePercent != 255;
+    const int percent = hasBattery ? static_cast<int>(g_power.BatteryLifePercent) : 0;
+    // BatteryFlag 的 8 位表示"正在充电"；充满后该位会清掉，
+    // 所以 100% 接电时显示纯电池，98% 充电时才出现绿色闪电
+    const bool charging =
+        (g_power.BatteryFlag & 8) != 0 || (!hasBattery && g_power.ACLineStatus == 1);
+    DrawBatteryStatus(graphics, rightEdge - tailWidth - 14.0f, 17.0f, percent, charging,
+                      hasBattery);
 }
 
 // Dock 内容
