@@ -102,6 +102,36 @@ REAL MeasureTextWidth(Graphics& graphics, const std::wstring& text, REAL size, b
     return bounds.Width;
 }
 
+// 按文字轮廓的墨迹包围盒居中。数字 1 位 / 2 位 / 3 位的字宽和左右边距不同，
+// 数字“1”还有很宽的左侧留白，按字宽居中会让整体看起来偏右；用墨迹包围盒
+// 才能真正居中，且对任意位数都适用。
+void DrawTextInkCentered(Graphics& graphics, const std::wstring& text, REAL size,
+                         bool bold, Color color, REAL centerX, REAL centerY) {
+    Font* font = g_textCache.GetFont(size, bold);
+    if (!font || text.empty()) return;
+    FontFamily family;
+    if (font->GetFamily(&family) != Ok) return;
+    StringFormat format{StringFormat::GenericTypographic()};
+    GraphicsPath probe;
+    if (probe.AddString(text.c_str(), static_cast<INT>(text.size()), &family,
+                        font->GetStyle(), font->GetSize(), PointF(0, 0),
+                        &format) != Ok) {
+        return;
+    }
+    RectF bounds;
+    if (probe.GetBounds(&bounds) != Ok || bounds.Width <= 0) return;
+    const REAL x = centerX - (bounds.X + bounds.Width / 2.0f);
+    const REAL y = centerY - (bounds.Y + bounds.Height / 2.0f);
+    GraphicsPath placed;
+    if (placed.AddString(text.c_str(), static_cast<INT>(text.size()), &family,
+                         font->GetStyle(), font->GetSize(), PointF(x, y),
+                         &format) != Ok) {
+        return;
+    }
+    SolidBrush brush(color);
+    graphics.FillPath(&brush, &placed);
+}
+
 void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent,
                        bool charging, bool hasBattery) {
     const REAL bodyW = 34.0f;
@@ -142,8 +172,9 @@ void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent
             if (percent <= 10) digitColor = Color(255, 255, 118, 104);
             else if (percent <= 20) digitColor = Color(255, 255, 192, 92);
         }
-        DrawText(graphics, digits, bodyX + 2.0f, bodyY, bodyW - 4.0f, bodyH, 11.0f,
-                 digitColor, StringAlignmentCenter, true);
+        // 按墨迹居中：1、2、3 位数都落在电池壳的正中
+        DrawTextInkCentered(graphics, digits, 12.0f, true, digitColor,
+                            bodyX + bodyW / 2.0f, centerY);
     }
 
     if (charging) {
