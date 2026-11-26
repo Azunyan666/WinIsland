@@ -21,6 +21,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
 #include <cwctype>
 #include <iterator>
@@ -76,6 +77,30 @@ bool ContainsNoCase(const std::wstring& haystack, const std::wstring& needle) {
 
 bool EqualsNoCase(const std::wstring& a, const std::wstring& b) {
     return ToLower(a) == ToLower(b);
+}
+
+// 从设备接口路径里取 VID/PID（Raw Input 返回的路径大小写不一定和符号链接一致，
+// 直接 CreateFile 可能失败，所以从路径文本解析最稳）。
+unsigned short PathHexValue(const std::wstring& path, const wchar_t* key) {
+    const std::wstring lower = ToLower(path);
+    size_t pos = lower.find(key);
+    if (pos == std::wstring::npos) return 0;
+    pos += std::wcslen(key);
+    if (pos + 4 > lower.size()) return 0;
+    unsigned value = 0;
+    for (size_t i = pos; i < pos + 4; ++i) {
+        const wchar_t c = lower[i];
+        unsigned digit = 0;
+        if (c >= L'0' && c <= L'9') {
+            digit = static_cast<unsigned>(c - L'0');
+        } else if (c >= L'a' && c <= L'f') {
+            digit = static_cast<unsigned>(c - L'a') + 10;
+        } else {
+            return 0;
+        }
+        value = value * 16 + digit;
+    }
+    return static_cast<unsigned short>(value);
 }
 
 // 「HID-compliant mouse」这类泛化名对用户没有意义，遇到就继续往父设备找。
@@ -417,6 +442,8 @@ struct HidDevice {
     std::wstring name;
     std::wstring transport;
     bool bluetooth = false;
+    unsigned short vendorId = 0;
+    unsigned short productId = 0;
     GUID container{};
     bool hasContainer = false;
 };
@@ -508,6 +535,8 @@ std::vector<HidDevice> EnumerateHid(bool mouse) {
 
         HidDevice device;
         device.path = path;
+        device.vendorId = PathHexValue(path, L"vid_");
+        device.productId = PathHexValue(path, L"pid_");
 
         HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
@@ -516,6 +545,12 @@ std::vector<HidDevice> EnumerateHid(bool mouse) {
             wchar_t product[256]{};
             if (HidD_GetProductString(handle, product, sizeof(product))) {
                 device.name = product;
+            }
+            HIDD_ATTRIBUTES attributes{};
+            attributes.Size = sizeof(attributes);
+            if (HidD_GetAttributes(handle, &attributes)) {
+                device.vendorId = attributes.VendorID;
+                device.productId = attributes.ProductID;
             }
             CloseHandle(handle);
         }
@@ -551,6 +586,143 @@ int HidScore(const HidDevice& device) {
         score += 15;
     }
     return score;
+}
+
+// ---------------------------------------------------------------- Compx 私有协议
+
+// 一部分 2.4G 鼠标的接收器（Compx / ATK 一代，例如本机 "NK mouse NANO dongle"，
+// VID 0x373B）除了标准的鼠标集合外，还暴露一个私有 HID 集合：
+// Usage Page 0xFF02 / Usage 2，17 字节输入 + 17 字节输出报表。
+// 往这个集合发 0x04 指令即可查询电量，响应第 6 字节是百分比，第 8–9 字节是电压（mV，大端）。
+// 协议是社区逆向结果（Techxey/atk-mouse-battery），未必适用于其它厂商，
+// 所以只对 VID 0x373B 的接收器尝试；失败就当作读不到。
+GUID kHidDeviceInterface = { 0x4d1e55b2,
+                             0xf16f,
+                             0x11cf,
+                             { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
+constexpr int kCompxReportSize = 17;
+
+BYTE CompxChecksum(const BYTE* frame) {
+    unsigned sum = 0;
+    for (int i = 1; i <= kCompxReportSize - 2; ++i) sum += frame[i];
+    return static_cast<BYTE>(0x4D - (sum & 0xFF));
+}
+
+std::vector<std::wstring> ListHidInterfacePaths() {
+    std::vector<std::wstring> paths;
+    ULONG length = 0;
+    if (CM_Get_Device_Interface_List_SizeW(&length, &kHidDeviceInterface, nullptr,
+                                           CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS ||
+        length == 0) {
+        return paths;
+    }
+    std::vector<wchar_t> buffer(length);
+    if (CM_Get_Device_Interface_ListW(&kHidDeviceInterface, nullptr, buffer.data(), length,
+                                      CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS) {
+        return paths;
+    }
+    for (const wchar_t* path = buffer.data(); *path; path += std::wcslen(path) + 1) {
+        paths.emplace_back(path);
+    }
+    return paths;
+}
+
+// 该接口是否是 Compx 的电量指令集合（17 字节、Usage Page 0xFF02 / Usage 2）。
+bool IsCompxVendorCollection(const std::wstring& path) {
+    HANDLE device = CreateFileW(path.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                                nullptr);
+    if (device == INVALID_HANDLE_VALUE) return false;
+    bool match = false;
+    PHIDP_PREPARSED_DATA preparsed = nullptr;
+    HIDP_CAPS caps{};
+    if (HidD_GetPreparsedData(device, &preparsed) && preparsed &&
+        HidP_GetCaps(preparsed, &caps) == HIDP_STATUS_SUCCESS) {
+        match = caps.UsagePage == 0xFF02 && caps.Usage == 0x0002 &&
+                caps.InputReportByteLength == kCompxReportSize &&
+                caps.OutputReportByteLength == kCompxReportSize;
+    }
+    if (preparsed) HidD_FreePreparsedData(preparsed);
+    CloseHandle(device);
+    return match;
+}
+
+// 发 0x04 电量指令并等响应；读不到返回 -1。
+int QueryCompxBattery(const std::wstring& path) {
+    HANDLE device = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_OVERLAPPED, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return -1;
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    int result = -1;
+    if (event) {
+        // 先排空上一次遗留的输入报文，免得把旧数据当成这次的响应
+        for (int i = 0; i < 8; ++i) {
+            OVERLAPPED overlapped{};
+            overlapped.hEvent = event;
+            BYTE frame[kCompxReportSize]{};
+            DWORD read = 0;
+            ResetEvent(event);
+            const BOOL started = ReadFile(device, frame, kCompxReportSize, &read, &overlapped);
+            if (!started && GetLastError() != ERROR_IO_PENDING) break;
+            if (WaitForSingleObject(event, 0) != WAIT_OBJECT_0) {
+                CancelIoEx(device, &overlapped);
+                break;
+            }
+        }
+        for (int attempt = 0; attempt < 2 && result < 0; ++attempt) {
+            if (attempt) Sleep(120);
+            BYTE request[kCompxReportSize]{};
+            request[0] = 0x08;
+            request[1] = 0x04;
+            request[kCompxReportSize - 1] = CompxChecksum(request);
+            if (!HidD_SetOutputReport(device, request, kCompxReportSize)) break;
+            const ULONGLONG deadline = GetTickCount64() + 1500;
+            for (;;) {
+                const ULONGLONG now = GetTickCount64();
+                if (now >= deadline) break;
+                OVERLAPPED overlapped{};
+                overlapped.hEvent = event;
+                BYTE frame[kCompxReportSize]{};
+                DWORD read = 0;
+                ResetEvent(event);
+                const BOOL started = ReadFile(device, frame, kCompxReportSize, &read,
+                                              &overlapped);
+                if (!started && GetLastError() != ERROR_IO_PENDING) break;
+                if (WaitForSingleObject(event, static_cast<DWORD>(deadline - now)) !=
+                    WAIT_OBJECT_0) {
+                    CancelIoEx(device, &overlapped);
+                    break;
+                }
+                DWORD got = 0;
+                if (!GetOverlappedResult(device, &overlapped, &got, FALSE) ||
+                    got < kCompxReportSize) {
+                    continue;
+                }
+                if (frame[0] != 0x08 || frame[1] != 0x04) continue;
+                if (frame[kCompxReportSize - 1] != CompxChecksum(frame)) continue;
+                const int percent = frame[6];
+                if (percent <= 100) result = percent;
+                break;
+            }
+        }
+        CloseHandle(event);
+    }
+    CloseHandle(device);
+    return result;
+}
+
+int ReadCompxBattery(const HidDevice& device) {
+    if (device.vendorId != 0x373B || device.bluetooth) return -1;
+    wchar_t tag[32]{};
+    swprintf_s(tag, L"vid_%04x&pid_%04x", device.vendorId, device.productId);
+    for (const std::wstring& path : ListHidInterfacePaths()) {
+        if (!ContainsNoCase(path, tag)) continue;
+        if (!IsCompxVendorCollection(path)) continue;
+        const int level = QueryCompxBattery(path);
+        if (level >= 0) return level;
+    }
+    return -1;
 }
 
 // ---------------------------------------------------------------- 音频端点
@@ -761,11 +933,14 @@ private:
         // 1. HID 标准 Battery Strength（驱动直接上报）
         const int hidLevel = ReadHidBatteryStrength(device.path);
         if (hidLevel >= 0) return hidLevel;
-        // 2. Windows 蓝牙 AEP 上报的电量
+        // 2. Compx / ATK 2.4G 接收器私有协议（鼠标电量）
+        const int compxLevel = ReadCompxBattery(device);
+        if (compxLevel >= 0) return compxLevel;
+        // 3. Windows 蓝牙 AEP 上报的电量
         const BluetoothAep* match = MatchBluetooth(device);
         if (!match) return -1;
         if (match->hasBattery) return match->battery;
-        // 3. BLE GATT Battery Service
+        // 4. BLE GATT Battery Service
         if (match->ble) {
             const uint64_t address = ParseBluetoothAddress(match->address);
             int level = -1;
