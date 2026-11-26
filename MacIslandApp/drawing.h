@@ -40,6 +40,10 @@ void DrawBatteryStatus(Gdiplus::Graphics& graphics, Gdiplus::REAL right,
 void DrawMediaControl(Gdiplus::Graphics& graphics, Gdiplus::REAL centerX,
                       Gdiplus::REAL centerY, int kind, bool playing);
 
+// 灵动岛「设备」页的小图标：0 鼠标 / 1 键盘 / 2 耳机，以 (centerX, centerY) 为中心。
+void DrawDeviceGlyph(Gdiplus::Graphics& graphics, int kind, Gdiplus::REAL centerX,
+                     Gdiplus::REAL centerY, Gdiplus::REAL size, Gdiplus::Color color);
+
 void DrawPillButton(Gdiplus::Graphics& graphics, Gdiplus::REAL x, Gdiplus::REAL y,
                     Gdiplus::REAL width, Gdiplus::REAL height, const std::wstring& label);
 

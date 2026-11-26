@@ -15,7 +15,7 @@
 #include <vector>
 
 enum class DockEntryType { Application, Folder };
-enum class IslandPage { Player, Clipboard, TempFiles };
+enum class IslandPage { Player, Clipboard, Devices };
 enum class DockSpecial { None = -1, Stack = 0, Downloads = 1, RecycleBin = 2 };
 enum class DockPopupType { None, Folder, Stack };
 

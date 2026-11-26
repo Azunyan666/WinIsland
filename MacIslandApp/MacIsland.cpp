@@ -44,6 +44,7 @@
 #include "layered_surface.h"
 #include "dock_popup.h"
 #include "media.h"
+#include "devices.h"
 #include "help.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -92,6 +93,7 @@ constexpr UINT kRemoveDockApp = 1302;
 constexpr UINT WM_APP_EXIT = WM_APP + 1;
 constexpr UINT WM_APP_WEATHER = WM_APP + 2;
 constexpr UINT WM_APP_MEDIA = WM_APP + 3;
+constexpr UINT WM_APP_DEVICES = WM_APP + 4;
 constexpr UINT kBarOpenExplorer = 1401;
 constexpr UINT kBarDownloads = 1402;
 constexpr UINT kBarSettings = 1403;
@@ -185,7 +187,10 @@ Bitmap* g_recycleBinIcon = nullptr;
 std::wstring g_downloadsPath;
 std::wstring g_picturesPath;
 Bitmap* g_albumArt = nullptr;
-std::vector<std::wstring> g_tempFiles;
+mi::DeviceEntry g_deviceMouse;
+mi::DeviceEntry g_deviceKeyboard;
+mi::DeviceEntry g_deviceHeadset;
+std::atomic<bool> g_devicesBusy = false;
 std::wstring g_clipboardText;     // 面板里显示的预览（超长会截断）
 std::wstring g_clipboardFull;     // 完整文本，供"复制当前内容"使用
 bool g_clipboardHasText = false;
@@ -195,7 +200,6 @@ std::wstring g_trackAlbum;
 bool g_mediaPlaying = false;
 std::atomic<bool> g_mediaBusy = false;
 ULONGLONG g_lastMediaUpdate = 0;
-ULONGLONG g_lastTempUpdate = 0;
 std::mutex g_weatherMutex;
 std::wstring g_weatherText = L"天气城市待配置";
 std::wstring g_weatherCity;
@@ -347,31 +351,6 @@ std::wstring TempDirectory() {
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetTempPathW(static_cast<DWORD>(std::size(path)), path);
     return length > 0 && length < std::size(path) ? std::wstring(path, length) : L"";
-}
-
-void RefreshTempFiles() {
-    const std::wstring directory = TempDirectory();
-    if (directory.empty()) return;
-    std::vector<std::pair<FILETIME, std::wstring>> newest;
-    newest.reserve(3);
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileW((directory + L"*").c_str(), &data);
-    if (find != INVALID_HANDLE_VALUE) {
-        do {
-            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-            const auto position = std::find_if(newest.begin(), newest.end(), [&](const auto& item) {
-                return CompareFileTime(&data.ftLastWriteTime, &item.first) > 0;
-            });
-            newest.insert(position, { data.ftLastWriteTime, data.cFileName });
-            if (newest.size() > 3) newest.pop_back();
-        } while (FindNextFileW(find, &data));
-        FindClose(find);
-    }
-    g_tempFiles.clear();
-    for (size_t i = 0; i < std::min<size_t>(3, newest.size()); ++i) {
-        g_tempFiles.push_back(newest[i].second);
-    }
-    g_lastTempUpdate = GetTickCount64();
 }
 
 void FetchWeatherAsync() {
@@ -874,7 +853,6 @@ void OpenIslandPage(IslandPage page) {
     g_islandPage = page;
     g_islandPageChangedByUser = true;
     if (page == IslandPage::Clipboard) UpdateClipboardText();
-    if (page == IslandPage::TempFiles) RefreshTempFiles();
     if (!g_expanded) {
         StartIslandMorph(true);
         SetTimer(g_window, kAutoCollapseTimerId, 3500, nullptr);
@@ -2195,10 +2173,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         // 避免落入下面每秒一次的全量刷新。
         if (wParam != kTimerId) return 0;
         UpdateSystemStats();
-        if (g_expanded && GetTickCount64() - g_lastTempUpdate >= 60000) {
-            RefreshTempFiles();
-            if (g_islandPage == IslandPage::TempFiles) Render(g_window, WindowKind::Island);
-        }
         if (!g_mediaBusy && GetTickCount64() - g_lastMediaUpdate >= 1200) {
             g_mediaBusy = true;
             g_lastMediaUpdate = GetTickCount64();
@@ -2256,7 +2230,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                     g_islandPage = static_cast<IslandPage>(tab);
                     g_islandPageChangedByUser = true;
                     if (g_islandPage == IslandPage::Clipboard) UpdateClipboardText();
-                    if (g_islandPage == IslandPage::TempFiles) RefreshTempFiles();
                     Render(window, WindowKind::Island);
                 }
             } else if (y >= 86 && y <= 151 && x >= 342 && x <= 448) {
@@ -2264,14 +2237,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 SendMediaCommandAsync(command);
             } else if (g_islandPage == IslandPage::Clipboard && y >= 230 && x >= 326) {
                 CopyClipboardText();
-            } else if (g_islandPage == IslandPage::TempFiles && y >= 186 && y < 230 && !g_tempFiles.empty()) {
-                const size_t index = std::min<size_t>(g_tempFiles.size() - 1,
-                    static_cast<size_t>((y - 186) / 20));
-                const std::wstring path = TempDirectory() + g_tempFiles[index];
-                ShellExecuteW(window, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            } else if (g_islandPage == IslandPage::TempFiles && y >= 230) {
-                const std::wstring directory = TempDirectory();
-                ShellExecuteW(window, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (g_islandPage == IslandPage::Devices && y >= 168 && y <= 262) {
+                // 设备行没有可展开的详情：点一下交给系统的「蓝牙和设备」页
+                ShellExecuteW(window, L"open", L"ms-settings:bluetooth", nullptr, nullptr,
+                              SW_SHOWNORMAL);
             }
         } else if (window == g_dock) {
             g_dockButtonHeld = false;
@@ -2363,6 +2332,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         g_mediaWasPlaying = g_mediaPlaying;
         if (g_expanded) Render(g_window, WindowKind::Island);
+        return 0;
+    }
+    case WM_APP_DEVICES: {
+        std::unique_ptr<mi::DeviceSnapshot> snapshot(
+            reinterpret_cast<mi::DeviceSnapshot*>(lParam));
+        g_deviceMouse = std::move(snapshot->mouse);
+        g_deviceKeyboard = std::move(snapshot->keyboard);
+        g_deviceHeadset = std::move(snapshot->headset);
+        if (g_expanded && g_islandPage == IslandPage::Devices) {
+            Render(g_window, WindowKind::Island);
+        }
         return 0;
     }
     case WM_DISPLAYCHANGE:
@@ -2674,11 +2654,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     UpdateWindowPosition(g_window, WindowKind::Island);
     UpdateClipboardText();
-    RefreshTempFiles();
     FetchWeatherAsync();
     g_mediaBusy = true;
     g_lastMediaUpdate = GetTickCount64();
     UpdateMediaAsync();
+    g_devicesBusy = true;
+    mi::StartDeviceWatcher(g_window, WM_APP_DEVICES, g_devicesBusy, g_shuttingDown);
     Render(g_menuBar, WindowKind::MenuBar);
     Render(g_dock, WindowKind::Dock);
     Render(g_window, WindowKind::Island);

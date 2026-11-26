@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "devices.h"
 #include "macisland_types.h"
 
 extern UINT g_uiDpi;
@@ -46,7 +47,9 @@ extern int g_cpuPercent;
 extern std::mutex g_weatherMutex;
 extern std::wstring g_weatherText;
 extern std::wstring g_clipboardText;
-extern std::vector<std::wstring> g_tempFiles;
+extern mi::DeviceEntry g_deviceMouse;
+extern mi::DeviceEntry g_deviceKeyboard;
+extern mi::DeviceEntry g_deviceHeadset;
 extern Gdiplus::Bitmap* g_albumArt;
 extern std::wstring g_trackTitle;
 extern std::wstring g_trackArtist;

@@ -22,9 +22,10 @@ MacIsland 是一款原生 Windows 桌面小工具，在屏幕上提供 macOS 风
 - 检测到音乐开始播放时会短暂展开播放器；鼠标移入后会保持展开，移开再自动收回；
 - 播放页读取 Windows 媒体会话，显示曲名、歌手、专辑信息，并提供上一首、播放/暂停、下一首控制，控件图标由路径绘制而非字符拼合；封面由播放器的 Windows 媒体会话提供，未提供时显示音符占位图；
 - 收起状态只显示网络接收和发送速率，两列固定宽度居中，速率位数变化时不会左右抖动；有 Wi-Fi 时统计 Wi-Fi，纯有线环境自动改为统计物理网卡；没有可用网络时显示单行提示；
-- 展开后左上角标题为“WinIsland”，右侧显示日期时间；下方是三等分的分段控件（总览 / 剪贴板 / 临时文件），铺满内容宽度；
+- 展开后左上角标题为“WinIsland”，右侧显示日期时间；下方是三等分的分段控件（总览 / 剪贴板 / 设备），铺满内容宽度；
 - “总览”三张信息卡：内存（百分比 + 已用/总量 + 进度条）、CPU（百分比 + 逻辑核数 + 进度条）、天气（温度 + 状况·城市）；
-- “剪贴板”显示本机剪贴板文本（仅本机，不上传）并可一键复制；“临时文件”列出临时目录最近更新的文件，点击可打开文件或目录；
+- “剪贴板”显示本机剪贴板文本（仅本机，不上传）并可一键复制；
+- “设备”实时列出鼠标、键盘和蓝牙耳机：名称、连接方式（蓝牙 / USB / 内置）、连接状态与电量。鼠标键盘由 Raw Input 设备表识别，蓝牙耳机由活动音频端点判断，连接变化约 2 秒内刷新；电量按 HID 标准 Battery Strength → Windows 蓝牙属性 → BLE GATT Battery Service 的顺序读取，读不到时显示“—”。点击任意一行打开 Windows 的“蓝牙和设备”设置；
 - 天气默认将公网 IP 发给定位服务估算城市，再向天气服务请求天气数据；位置只到城市级别，可能受代理或运营商网络影响。
 
 ## 玻璃透明度和 Dock 鱼眼
@@ -124,6 +125,7 @@ Dock 左侧是应用区，长按图标约 0.35 秒后可拖动；在图标之间
 | `icons.cpp` / `icons.h` | 从 Windows Shell 读取并缓存图标与缩略图 |
 | `weather.cpp` / `weather.h` | 天气查询（WinHTTP + JSON） |
 | `media.cpp` / `media.h` | Windows 媒体会话轮询与播放控制 |
+| `devices.cpp` / `devices.h` | 鼠标 / 键盘 / 蓝牙耳机的状态与电量采集（Raw Input、MMDevice、WinRT 蓝牙） |
 | `help.cpp` / `help.h` | 内置“使用说明”窗口：Markdown 解析、目录导航与 Miro 风格自绘排版 |
 | `ui_theme.h` / `render_state.h` | 共享视觉常量 / 渲染与弹层使用的状态声明 |
 | `app_window.h` / `app_dock.h` / `layered_surface.h` | 窗口种类、Dock 操作、分层窗口画布接口 |
@@ -132,7 +134,7 @@ Dock 左侧是应用区，长按图标约 0.35 秒后可拖动；在图标之间
 在 x64 开发者命令提示符中进入本目录并执行：
 
 ```bat
-cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe:MacIsland.exe MacIsland.cpp dock_popup.cpp render.cpp drawing.cpp dock_layout.cpp config.cpp weather.cpp icons.cpp media.cpp help.cpp /link /SUBSYSTEM:WINDOWS
+cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe:MacIsland.exe MacIsland.cpp dock_popup.cpp render.cpp drawing.cpp dock_layout.cpp config.cpp weather.cpp icons.cpp media.cpp devices.cpp help.cpp /link /SUBSYSTEM:WINDOWS
 ```
 
 也可以直接运行目录下的 `build.bat`（脚本会自动调用 vcvars64 并把中间产物放到 `obj\`）。

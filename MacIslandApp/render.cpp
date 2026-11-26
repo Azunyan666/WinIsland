@@ -219,6 +219,38 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
     }
 }
 
+namespace {
+
+std::wstring DeviceStatusText(const mi::DeviceEntry& device) {
+    if (device.present) {
+        if (device.bluetooth) return L"蓝牙已连接";
+        if (!device.transport.empty()) return L"已连接 · " + device.transport;
+        return L"已连接";
+    }
+    return device.paired ? L"未连接" : L"未检测到";
+}
+
+// 一行设备：图标 + 名称 + 连接状态 + 电量（读不到时显示「—」）
+void DrawDeviceRow(Graphics& graphics, REAL top, int kind, const wchar_t* label,
+                   const mi::DeviceEntry& device) {
+    const REAL centerY = top + 15.0f;
+    DrawDeviceGlyph(graphics, kind, 35.0f, centerY, 18.0f, Color(238, 244, 248, 255));
+    DrawText(graphics, label, 52.0f, top + 7.0f, 36.0f, 18.0f, 11.5f, ui::TextPrimary(),
+             StringAlignmentNear);
+    DrawText(graphics, device.name.empty() ? L"—" : device.name, 92.0f, top + 8.0f, 156.0f,
+             16.0f, 9.5f, ui::TextTertiary(), StringAlignmentNear);
+    DrawText(graphics, DeviceStatusText(device), 258.0f, top + 8.0f, 122.0f, 16.0f, 9.5f,
+             ui::TextSecondary(), StringAlignmentFar);
+    if (device.present && device.battery >= 0) {
+        DrawBatteryStatus(graphics, 424.0f, centerY, device.battery, device.charging, true);
+    } else {
+        DrawText(graphics, L"—", 396.0f, top + 8.0f, 28.0f, 16.0f, 10.5f,
+                 ui::TextTertiary(), StringAlignmentFar);
+    }
+}
+
+}  // namespace
+
 // 灵动岛内容：收起态 / 展开态，以及 Morph 期间的错峰合成
 void RenderIslandContent(Graphics& graphics, int width, int height, const GraphicsPath& capsule) {
     if ((!g_expanded && !g_islandAnimating) || IslandMorphProgress() < 0.08f) {
@@ -254,7 +286,7 @@ void RenderIslandContent(Graphics& graphics, int width, int height, const Graphi
                      ui::TextSecondary(), StringAlignmentFar);
 
             // 分段控件：三等分铺满内容宽度，消除右侧空白；选中段只提亮，不再用蓝色药丸
-            static constexpr wchar_t* tabs[] = { L"总览", L"剪贴板", L"临时文件" };
+            static constexpr wchar_t* tabs[] = { L"总览", L"剪贴板", L"设备" };
             constexpr REAL tabTrackX = 12.0f;
             constexpr REAL tabTrackY = 38.0f;
             constexpr REAL tabTrackW = 436.0f;
@@ -357,16 +389,14 @@ void RenderIslandContent(Graphics& graphics, int width, int height, const Graphi
                 AddRoundRect(card, 12.0f, 164.0f, 436.0f, 106.0f, 14.0f);
                 SolidBrush cardFill(Color(26, 255, 255, 255));
                 graphics.FillPath(&cardFill, &card);
-                const std::wstring label = g_tempFiles.empty()
-                    ? L"临时目录中没有可显示的文件"
-                    : L"最近更新的临时文件（点击打开）";
-                DrawText(graphics, label, 25, 173, 300, 16, 10.5f,
-                         Color(148, 255, 255, 255), StringAlignmentNear);
-                for (size_t i = 0; i < std::min<size_t>(2, g_tempFiles.size()); ++i) {
-                    DrawText(graphics, g_tempFiles[i], 25, 191 + static_cast<REAL>(i) * 20,
-                             392, 18, 10.5f, Color(232, 246, 249, 255), StringAlignmentNear);
+                for (int i = 0; i < 2; ++i) {
+                    Pen separator(Color(20, 255, 255, 255), 1.0f);
+                    const REAL y = 201.0f + static_cast<REAL>(i) * 30.0f;
+                    graphics.DrawLine(&separator, 26.0f, y, 424.0f, y);
                 }
-                DrawPillButton(graphics, 318.0f, 234.0f, 118.0f, 26.0f, L"打开临时文件夹");
+                DrawDeviceRow(graphics, 171.0f, 0, L"鼠标", g_deviceMouse);
+                DrawDeviceRow(graphics, 201.0f, 1, L"键盘", g_deviceKeyboard);
+                DrawDeviceRow(graphics, 231.0f, 2, L"耳机", g_deviceHeadset);
             }
         };
         if (!g_islandAnimating) {

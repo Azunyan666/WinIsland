@@ -195,6 +195,49 @@ void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent
     }
 }
 
+// 设备页的小图标：用线条画，和电池、播放控件保持同一套视觉语言。
+// kind: 0 鼠标 / 1 键盘 / 2 耳机
+void DrawDeviceGlyph(Graphics& graphics, int kind, REAL centerX, REAL centerY, REAL size,
+                     Color color) {
+    const REAL scale = size / 18.0f;
+    const REAL left = centerX - size / 2.0f;
+    const REAL top = centerY - size / 2.0f;
+    Pen pen(color, 1.4f * scale);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    SolidBrush brush(color);
+    if (kind == 0) {
+        GraphicsPath body;
+        AddRoundRect(body, left + 4.0f * scale, top + 1.0f * scale, 10.0f * scale,
+                     16.0f * scale, 5.0f * scale);
+        graphics.DrawPath(&pen, &body);
+        graphics.DrawLine(&pen, centerX, top + 1.6f * scale, centerX, top + 6.2f * scale);
+    } else if (kind == 1) {
+        GraphicsPath body;
+        AddRoundRect(body, left, top + 3.5f * scale, size, 11.0f * scale, 2.6f * scale);
+        graphics.DrawPath(&pen, &body);
+        for (int i = 0; i < 4; ++i) {
+            const REAL x = left + 3.2f * scale + static_cast<REAL>(i) * 3.7f * scale;
+            graphics.FillRectangle(&brush, RectF(x, top + 6.6f * scale, 1.8f * scale,
+                                                1.8f * scale));
+        }
+        graphics.FillRectangle(&brush, RectF(left + 4.4f * scale, top + 10.8f * scale,
+                                             9.2f * scale, 1.7f * scale));
+    } else {
+        GraphicsPath band;
+        band.AddArc(left + 1.0f * scale, top + 0.6f * scale, 16.0f * scale, 16.0f * scale,
+                    180.0f, 180.0f);
+        graphics.DrawPath(&pen, &band);
+        GraphicsPath leftCup;
+        AddRoundRect(leftCup, left + 0.8f * scale, top + 8.8f * scale, 4.2f * scale,
+                     7.4f * scale, 2.0f * scale);
+        graphics.FillPath(&brush, &leftCup);
+        GraphicsPath rightCup;
+        AddRoundRect(rightCup, left + 13.0f * scale, top + 8.8f * scale, 4.2f * scale,
+                     7.4f * scale, 2.0f * scale);
+        graphics.FillPath(&brush, &rightCup);
+    }
+}
+
 void DrawWindowsLogo(Graphics& graphics, REAL x, REAL y, REAL size, Color color) {
     const REAL gap = 2.0f;
     const REAL pane = (size - gap) / 2.0f;
