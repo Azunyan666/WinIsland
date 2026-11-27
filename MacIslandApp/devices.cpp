@@ -61,6 +61,9 @@ constexpr DEVPROPKEY kDevpkeyDeviceDesc{
 // USB 设备上报的产品名（iProduct），如「NK mouse NANO dongle」「Ace 60 Pro」。
 constexpr DEVPROPKEY kDevpkeyBusReportedDesc{
     { 0x540b947e, 0x8b40, 0x45bc, { 0xa8, 0xa2, 0x6a, 0x0b, 0x89, 0x4c, 0xbd, 0xa2 } }, 4 };
+// 兼容 ID（REG_MULTI_SZ），含 USB\Class_03&SubClass_01&Prot_xx。
+constexpr DEVPROPKEY kDevpkeyCompatibleIds{
+    { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 4 };
 
 // ---------------------------------------------------------------- 字符串工具
 
@@ -186,6 +189,43 @@ DeviceIdentity IdentifyDevice(const std::wstring& interfacePath) {
     }
     if (identity.name.empty()) identity.name = firstFound;
     return identity;
+}
+
+// USB 接口的 HID 协议号：2 = 鼠标（boot mouse），1 = 键盘（boot keyboard），0 = 其它。
+// 有些键盘（本机 Ace 60 Pro）的接口是 Prot_01，却附带一个鼠标集合；用协议号
+// 就能把这种「键盘附带的鼠标集合」和真正的鼠标接口分开。
+int DeviceUsbProtocol(const std::wstring& interfacePath) {
+    const std::wstring instanceId = InterfaceInstanceId(interfacePath);
+    DEVINST devInst = 0;
+    if (instanceId.empty() ||
+        CM_Locate_DevNodeW(&devInst, const_cast<DEVINSTID_W>(instanceId.c_str()),
+                           CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+        return 0;
+    }
+    for (int level = 0; level < 5; ++level) {
+        const std::wstring id = ToLower(DevNodePropertyString(devInst, kDevpkeyInstanceId));
+        if (id.rfind(L"usb\\", 0) == 0) {
+            wchar_t buffer[1024]{};
+            DEVPROPTYPE type = 0;
+            ULONG size = sizeof(buffer);
+            if (CM_Get_DevNode_PropertyW(devInst, &kDevpkeyCompatibleIds, &type,
+                                         reinterpret_cast<PBYTE>(buffer), &size,
+                                         0) == CR_SUCCESS) {
+                const wchar_t* end = buffer + size / sizeof(wchar_t);
+                for (const wchar_t* item = buffer; item < end && *item;
+                     item += std::wcslen(item) + 1) {
+                    const std::wstring compatible = ToLower(item);
+                    if (compatible.find(L"&prot_02") != std::wstring::npos) return 2;
+                    if (compatible.find(L"&prot_01") != std::wstring::npos) return 1;
+                }
+            }
+            return 0;
+        }
+        DEVINST parent = 0;
+        if (CM_Get_Parent(&parent, devInst, 0) != CR_SUCCESS) break;
+        devInst = parent;
+    }
+    return 0;
 }
 
 // WinRT 异步操作带超时地等待结果。GATT / 设备枚举卡住时不能拖死整个轮询线程。
@@ -444,6 +484,7 @@ struct HidDevice {
     bool bluetooth = false;
     unsigned short vendorId = 0;
     unsigned short productId = 0;
+    int usbProtocol = 0;  // 2 = USB 鼠标接口，1 = USB 键盘接口
     GUID container{};
     bool hasContainer = false;
 };
@@ -555,6 +596,7 @@ std::vector<HidDevice> EnumerateHid(bool mouse) {
             CloseHandle(handle);
         }
 
+        device.usbProtocol = DeviceUsbProtocol(path);
         const DeviceIdentity identity = IdentifyDevice(path);
         device.bluetooth = identity.bluetooth;
         device.transport = identity.bluetooth ? L"蓝牙" : (identity.usb ? L"USB" : L"内置");
@@ -585,6 +627,9 @@ int HidScore(const HidDevice& device) {
         lower.find(L"hid 兼容") == std::wstring::npos) {
         score += 15;
     }
+    // USB 接口本身就是鼠标 / 键盘协议的优先于「附带的集合」
+    if (device.usbProtocol == 2) score += 20;
+    else if (device.usbProtocol == 1) score += 10;
     return score;
 }
 
@@ -727,14 +772,17 @@ int ReadCompxBattery(const HidDevice& device) {
 
 // ---------------------------------------------------------------- 音频端点
 
-struct AudioEndpoint {
-    std::wstring name;  // 去掉「耳机 (xxx)」前缀括号后的设备名
+// 活动的渲染端点。蓝牙耳机不一定以 BTH 枚举器出现（本机的 Intel 蓝牙音频卸载
+// 就把端点挂在 INTELAUDIO 下），所以不按枚举器过滤，改为用设备名和 AEP 结果匹配。
+struct ActiveRender {
+    std::wstring name;       // 「耳机 (JA-02 II)」→「JA-02 II」
+    std::wstring friendly;   // 完整友好名
+    bool bluetooth = false;  // 枚举器以 BTH 开头
+    bool isDefault = false;
 };
 
-// 利用活动渲染端点判断蓝牙耳机是否连接：未连接时端点状态不是 ACTIVE，
-// 比 AEP 的 IsConnected 可靠（AEP 在未串流时也可能显示 False）。
-std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
-    std::vector<AudioEndpoint> result;
+std::vector<ActiveRender> EnumerateActiveRenders() {
+    std::vector<ActiveRender> result;
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&enumerator)))) {
@@ -760,8 +808,6 @@ std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
     }
     UINT count = 0;
     collection->GetCount(&count);
-    std::vector<AudioEndpoint> bluetooth;
-    std::vector<AudioEndpoint> defaultFirst;
     for (UINT i = 0; i < count; ++i) {
         Microsoft::WRL::ComPtr<IMMDevice> device;
         if (FAILED(collection->Item(i, &device)) || !device) continue;
@@ -771,6 +817,7 @@ std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
         if (id) CoTaskMemFree(id);
         Microsoft::WRL::ComPtr<IPropertyStore> store;
         if (FAILED(device->OpenPropertyStore(STGM_READ, &store)) || !store) continue;
+        ActiveRender endpoint;
         PROPVARIANT value;
         PropVariantInit(&value);
         std::wstring enumeratorName;
@@ -779,9 +826,10 @@ std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
             enumeratorName = value.pwszVal;
         }
         PropVariantClear(&value);
-        if (enumeratorName.size() < 3) continue;
-        const std::wstring prefix = ToLower(enumeratorName.substr(0, 3));
-        if (prefix != L"bth") continue;
+        if (enumeratorName.size() >= 3) {
+            const std::wstring prefix = ToLower(enumeratorName.substr(0, 3));
+            if (prefix == L"bth") endpoint.bluetooth = true;
+        }
 
         PropVariantInit(&value);
         std::wstring friendly;
@@ -792,7 +840,6 @@ std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
         PropVariantClear(&value);
         if (friendly.empty()) continue;
 
-        AudioEndpoint endpoint;
         // "耳机 (Philips TAT1285)" → "Philips TAT1285"
         const size_t open = friendly.find(L'(');
         const size_t close = friendly.rfind(L')');
@@ -802,17 +849,26 @@ std::vector<AudioEndpoint> EnumerateBluetoothAudio() {
             endpoint.name = friendly;
         }
         if (endpoint.name.empty()) endpoint.name = friendly;
-        if (isDefault) {
-            defaultFirst.push_back(std::move(endpoint));
-        } else {
-            bluetooth.push_back(std::move(endpoint));
+        endpoint.friendly = std::move(friendly);
+        endpoint.isDefault = isDefault;
+        result.push_back(std::move(endpoint));
+    }
+    std::stable_sort(result.begin(), result.end(),
+                     [](const ActiveRender& a, const ActiveRender& b) {
+                         return a.isDefault && !b.isDefault;
+                     });
+    return result;
+}
+
+// AEP 里的设备名一般和端点友好名括号里的名字一致（如 JA-02 II）。
+bool EndpointMatches(const std::wstring& deviceName, const std::vector<ActiveRender>& renders) {
+    if (deviceName.empty()) return false;
+    for (const auto& render : renders) {
+        if (EqualsNoCase(render.name, deviceName) || ContainsNoCase(render.friendly, deviceName)) {
+            return true;
         }
     }
-    result.insert(result.end(), std::make_move_iterator(defaultFirst.begin()),
-                  std::make_move_iterator(defaultFirst.end()));
-    result.insert(result.end(), std::make_move_iterator(bluetooth.begin()),
-                  std::make_move_iterator(bluetooth.end()));
-    return result;
+    return false;
 }
 
 // ---------------------------------------------------------------- 采集器
@@ -830,12 +886,23 @@ public:
         const auto mice = EnumerateHid(true);
         const auto keyboards = EnumerateHid(false);
 
+        // 「鼠标接收器」：容器里有 USB 鼠标协议接口。这类设备顺带报出来的键盘集合
+        // 不是真正的键盘，选键盘时避开。
+        std::vector<GUID> mouseReceiverContainers;
+        for (const auto& item : mice) {
+            if (item.hasContainer && item.usbProtocol == 2) {
+                mouseReceiverContainers.push_back(item.container);
+            }
+        }
+
         HidDevice mouse;
         HidDevice keyboard;
         const bool haveMouse = Pick(mice, mouse);
-        const bool haveKeyboard = Pick(keyboards, keyboard);
+        const bool haveKeyboard = Pick(keyboards, keyboard, &mouseReceiverContainers);
 
-        const auto audio = EnumerateBluetoothAudio();
+        const auto renders = EnumerateActiveRenders();
+        // 端点集合变化（插拔、蓝牙连断）就立刻重读蓝牙属性，别等 30 秒的慢轮询
+        if (!refreshBluetooth && RenderSetChanged(renders)) refreshBluetooth = true;
 
         // 蓝牙设备枚举较慢（无适配器时也可能等超时），只在慢轮询里做
         if (refreshBluetooth) bluetooth_ = EnumerateBluetooth();
@@ -849,20 +916,22 @@ public:
                       refreshBluetooth);
         }
 
-        if (!audio.empty()) {
-            snapshot.headset.present = true;
-            snapshot.headset.connected = true;
-            snapshot.headset.bluetooth = true;
-            snapshot.headset.transport = L"蓝牙";
-            snapshot.headset.name = audio.front().name;
-            if (refreshBluetooth || headsetBatteryPath_ != snapshot.headset.name) {
-                headsetBatteryPath_ = snapshot.headset.name;
-                headsetBattery_ = -1;
-                ResolveHeadsetBattery(snapshot.headset, refreshBluetooth);
+        // 已连接的蓝牙音频设备：优先取正在作为渲染端点使用的那个
+        const BluetoothAep* headset = FindConnectedHeadset(renders);
+        const ActiveRender* activeBle = nullptr;
+        for (const auto& render : renders) {
+            if (render.bluetooth) {
+                activeBle = &render;
+                break;
             }
-            snapshot.headset.battery = headsetBattery_;
+        }
+        if (headset) {
+            FillHeadset(snapshot.headset, headset->name, refreshBluetooth);
+        } else if (activeBle) {
+            // AEP 没有给出已连接设备（枚举失败等），退回活动蓝牙端点
+            FillHeadset(snapshot.headset, activeBle->name, refreshBluetooth);
         } else {
-            // 没有活动端点：看看系统里是否还留着已配对的蓝牙音频设备。
+            // 没有连接中的耳机：看看系统里是否还留着已配对的蓝牙音频设备。
             // 未连接时不给电量，避免把上一次的数值当成当前状态。
             for (const auto& device : bluetooth_) {
                 if (!device.audio) continue;
@@ -879,16 +948,75 @@ public:
     }
 
 private:
-    static bool Pick(const std::vector<HidDevice>& devices, HidDevice& out) {
+    // 同样有多套设备时，分数相近就按 avoidContainers 排除掉「不应算作该类设备」
+    // 的候选（例如鼠标接收器附带的键盘集合），全被排除时退回分数最高的那个。
+    static bool Pick(const std::vector<HidDevice>& devices, HidDevice& out,
+                     const std::vector<GUID>* avoidContainers = nullptr) {
         int best = -1;
+        int avoidedBest = -1;
+        HidDevice avoided;
         for (const auto& device : devices) {
             const int score = HidScore(device);
-            if (score > best) {
+            bool avoidedDevice = false;
+            if (avoidContainers && device.hasContainer) {
+                for (const GUID& guid : *avoidContainers) {
+                    if (IsEqualGUID(device.container, guid)) {
+                        avoidedDevice = true;
+                        break;
+                    }
+                }
+            }
+            if (avoidedDevice) {
+                if (score > avoidedBest) {
+                    avoidedBest = score;
+                    avoided = device;
+                }
+            } else if (score > best) {
                 best = score;
                 out = device;
             }
         }
-        return best >= 0;
+        if (best >= 0) return true;
+        if (avoidedBest >= 0) {
+            out = avoided;
+            return true;
+        }
+        return false;
+    }
+
+    // 活动端点集合变化时返回 true，并记下新的集合（用来提前触发蓝牙属性刷新）
+    bool RenderSetChanged(const std::vector<ActiveRender>& renders) {
+        std::vector<std::wstring> signature;
+        signature.reserve(renders.size());
+        for (const auto& render : renders) signature.push_back(render.friendly);
+        if (signature == renderSignature_) return false;
+        renderSignature_ = std::move(signature);
+        return true;
+    }
+
+    // 在 AEP 结果里找当前已连接的蓝牙音频设备；多个时优先正在出声的那个
+    const BluetoothAep* FindConnectedHeadset(const std::vector<ActiveRender>& renders) const {
+        const BluetoothAep* fallback = nullptr;
+        for (const auto& item : bluetooth_) {
+            if (!item.audio || !item.connected) continue;
+            if (EndpointMatches(item.name, renders)) return &item;
+            if (!fallback) fallback = &item;
+        }
+        return fallback;
+    }
+
+    void FillHeadset(DeviceEntry& entry, const std::wstring& name, bool refresh) {
+        entry.present = true;
+        entry.connected = true;
+        entry.bluetooth = true;
+        entry.transport = L"蓝牙";
+        entry.name = name;
+        if (refresh || headsetBatteryPath_ != name) {
+            headsetBatteryPath_ = name;
+            headsetBattery_ = -1;
+            ResolveHeadsetBattery(entry, refresh);
+        }
+        entry.battery = headsetBattery_;
     }
 
     const BluetoothAep* MatchBluetooth(const HidDevice& device) const {
@@ -974,6 +1102,7 @@ private:
     }
 
     std::vector<BluetoothAep> bluetooth_;
+    std::vector<std::wstring> renderSignature_;
     int mouseBattery_ = -1;
     int keyboardBattery_ = -1;
     int headsetBattery_ = -1;
