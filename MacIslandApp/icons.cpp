@@ -161,6 +161,55 @@ std::wstring ResolveShortcutTarget(const std::wstring& shortcutPath) {
     return target;
 }
 
+// Shell 的 jumbo 图标列表固定返回 256×256 画布。对只提供 48px 资源的程序
+// （例如无畏契约的启动器），系统会把小图标塞进画布左上角，画布其余部分全透明。
+// 整张画布缩放会让图标在 Dock 里只剩正常大小的五分之一，这里先按 alpha 找出
+// 真正的图标区域，再取一个以内容为中心的正方形作为绘制源。
+RectF DockIconSourceRect(Bitmap* source) {
+    const REAL width = static_cast<REAL>(source->GetWidth());
+    const REAL height = static_cast<REAL>(source->GetHeight());
+    const RectF full(0.0f, 0.0f, width, height);
+    const PixelFormat format = source->GetPixelFormat();
+    if (format != PixelFormat32bppPARGB && format != PixelFormat32bppARGB) return full;
+
+    const int pixelWidth = static_cast<int>(width);
+    const int pixelHeight = static_cast<int>(height);
+    BitmapData data{};
+    Rect bounds(0, 0, pixelWidth, pixelHeight);
+    if (source->LockBits(&bounds, ImageLockModeRead, format, &data) != Ok) return full;
+
+    int left = pixelWidth;
+    int top = pixelHeight;
+    int right = -1;
+    int bottom = -1;
+    for (int y = 0; y < pixelHeight; ++y) {
+        const auto* row = reinterpret_cast<const DWORD*>(
+            static_cast<const BYTE*>(data.Scan0) + static_cast<ptrdiff_t>(y) * data.Stride);
+        for (int x = 0; x < pixelWidth; ++x) {
+            if ((row[x] >> 24) <= 8) continue;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        }
+    }
+    source->UnlockBits(&data);
+    if (right < left || bottom < top) return full;
+
+    const int contentWidth = right - left + 1;
+    const int contentHeight = bottom - top + 1;
+    // 已经铺满画布（边缘只有抗锯齿的一像素）时不必裁剪
+    if (contentWidth >= pixelWidth - 1 && contentHeight >= pixelHeight - 1) return full;
+
+    const int side = std::min(std::max(contentWidth, contentHeight),
+                              std::min(pixelWidth, pixelHeight));
+    REAL x = static_cast<REAL>((left + right + 1 - side) / 2);
+    REAL y = static_cast<REAL>((top + bottom + 1 - side) / 2);
+    x = std::clamp(x, 0.0f, static_cast<REAL>(pixelWidth - side));
+    y = std::clamp(y, 0.0f, static_cast<REAL>(pixelHeight - side));
+    return RectF(x, y, static_cast<REAL>(side), static_cast<REAL>(side));
+}
+
 Bitmap* CacheDockIcon(Bitmap* source) {
     if (!source || source->GetLastStatus() != Ok) return nullptr;
 
@@ -171,6 +220,7 @@ Bitmap* CacheDockIcon(Bitmap* source) {
         return nullptr;
     }
 
+    const RectF sourceRect = DockIconSourceRect(source);
     Graphics graphics(cached);
     graphics.Clear(Color(0, 0, 0, 0));
     graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
@@ -178,8 +228,7 @@ Bitmap* CacheDockIcon(Bitmap* source) {
     const Status drawStatus = graphics.DrawImage(source,
         RectF(0.0f, 0.0f, static_cast<REAL>(kDockIconCacheSize),
               static_cast<REAL>(kDockIconCacheSize)),
-        0.0f, 0.0f, static_cast<REAL>(source->GetWidth()),
-        static_cast<REAL>(source->GetHeight()), UnitPixel);
+        sourceRect.X, sourceRect.Y, sourceRect.Width, sourceRect.Height, UnitPixel);
     if (drawStatus != Ok || graphics.GetLastStatus() != Ok) {
         delete cached;
         return nullptr;
@@ -370,10 +419,8 @@ Bitmap* LoadShellIconBitmap(const std::wstring& path, bool parsingName) {
 Bitmap* LoadDockItemIcon(const DockItem& item) {
     if (item.type == DockEntryType::Folder) return nullptr;
     std::wstring path = item.iconFile;
-    if (path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".lnk") == 0) {
-        const std::wstring target = ResolveShortcutTarget(path);
-        if (!target.empty()) path = target;
-    }
+    const bool shortcut =
+        path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".lnk") == 0;
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         path = ResolveExecutable(path.c_str());
     }
@@ -384,6 +431,15 @@ Bitmap* LoadDockItemIcon(const DockItem& item) {
             ? CacheDockIcon(source) : nullptr;
         delete source;
         return icon;
+    }
+    // 快捷方式自带自定义图标（IconLocation 可能指向别的程序或另一个图标索引，
+    // 例如无畏契约），直接读 .lnk 才能和桌面显示一致；解析目标程序会丢掉这层信息。
+    // 系统图标列表本身不叠加左下角的快捷方式箭头。
+    if (shortcut) {
+        if (Bitmap* icon = LoadShellIconBitmap(path)) return icon;
+        const std::wstring target = ResolveShortcutTarget(path);
+        if (target.empty()) return nullptr;
+        return LoadShellIconBitmap(target);
     }
     return LoadShellIconBitmap(path);
 }

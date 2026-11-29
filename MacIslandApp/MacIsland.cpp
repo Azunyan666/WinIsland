@@ -433,12 +433,14 @@ std::wstring FindShortcutOnDesktop(const std::wstring& fileName) {
 // 配置里记录的快捷方式已不存在时，按文件名在桌面找回并回写
 void RelocateMissingShortcuts() {
     bool changed = false;
+    auto endsWithLink = [](const std::wstring& path) {
+        if (path.size() <= 4) return false;
+        const wchar_t* extension = path.c_str() + path.size() - 4;
+        return _wcsicmp(extension, L".lnk") == 0 || _wcsicmp(extension, L".url") == 0;
+    };
     auto fix = [&](DockItem& item) {
         if (item.type == DockEntryType::Folder) return;
-        if (item.command.size() <= 4 ||
-            _wcsicmp(item.command.c_str() + item.command.size() - 4, L".lnk") != 0) {
-            return;
-        }
+        if (!endsWithLink(item.command)) return;
         if (GetFileAttributesW(item.command.c_str()) != INVALID_FILE_ATTRIBUTES) return;
         const size_t slash = item.command.find_last_of(L"\\/");
         const std::wstring name =
@@ -447,10 +449,7 @@ void RelocateMissingShortcuts() {
         if (relocated.empty()) return;
         LogLaunch(L"relocate [%ls] -> [%ls]", item.command.c_str(), relocated.c_str());
         item.command = relocated;
-        if (item.iconFile.size() > 4 &&
-            _wcsicmp(item.iconFile.c_str() + item.iconFile.size() - 4, L".lnk") == 0) {
-            item.iconFile = relocated;
-        }
+        if (endsWithLink(item.iconFile)) item.iconFile = relocated;
         changed = true;
     };
     for (DockItem& item : g_dockItems) {
@@ -1205,8 +1204,10 @@ std::wstring PickApplicationFile(HWND owner) {
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = owner;
+    // .url 是 Steam 等游戏桌面快捷方式的实际格式（指向 steam:// 协议链接），
+    // 不放进筛选器的话用户根本选不到这些游戏。
     dialog.lpstrFilter =
-        L"应用程序 (*.exe;*.lnk)\0*.exe;*.lnk\0"
+        L"应用程序 (*.exe;*.lnk;*.url)\0*.exe;*.lnk;*.url\0"
         L"所有文件 (*.*)\0*.*\0\0";
     dialog.lpstrFile = file;
     dialog.nMaxFile = static_cast<DWORD>(std::size(file));
@@ -1229,7 +1230,8 @@ void AddDockApplication(HWND owner) {
         const size_t separator = path.find_last_of(L"\\/");
         name = separator == std::wstring::npos ? path : path.substr(separator + 1);
     }
-    if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".lnk") == 0) {
+    if (name.size() > 4 && (_wcsicmp(name.c_str() + name.size() - 4, L".lnk") == 0 ||
+                            _wcsicmp(name.c_str() + name.size() - 4, L".url") == 0)) {
         name.resize(name.size() - 4);
     }
 
