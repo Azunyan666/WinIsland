@@ -1,7 +1,7 @@
 #pragma once
 
 // 分层窗口复用的 DIB：Render 与 RenderDockPopup 共用同一块画布。
-// 实例定义在 MacIsland.cpp，释放时机由主循环控制。
+// 实例定义在 WinIsland.cpp，释放时机由主循环控制。
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

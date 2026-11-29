@@ -44,6 +44,9 @@ using winrt::Windows::Foundation::PropertyType;
 namespace mi {
 namespace {
 
+// 控制中心点「刷新」后置位，下一轮轮询强制做慢刷新。
+std::atomic<bool> g_refreshRequested = false;
+
 // 属性键（与 functiondiscoverykeys_devpkey.h / devpkey.h 一致）。
 // 这里手写常量，避免为了一个键把 INITGUID 引入整个编译单元。
 constexpr PROPERTYKEY kPkeyDeviceEnumeratorName{
@@ -1113,6 +1116,19 @@ private:
 
 }  // namespace
 
+std::wstring DescribeDevice(const DeviceEntry& device) {
+    if (device.present) {
+        if (device.bluetooth) return L"蓝牙已连接";
+        if (!device.transport.empty()) return L"已连接 · " + device.transport;
+        return L"已连接";
+    }
+    return device.paired ? L"未连接" : L"未检测到";
+}
+
+void RequestDeviceRefresh() {
+    g_refreshRequested.store(true);
+}
+
 void StartDeviceWatcher(HWND owner, UINT message, std::atomic<bool>& busy,
                         const std::atomic<bool>& shuttingDown) {
     std::thread([owner, message, &busy, &shuttingDown]() {
@@ -1126,7 +1142,8 @@ void StartDeviceWatcher(HWND owner, UINT message, std::atomic<bool>& busy,
         ULONGLONG lastSlow = 0;
         while (!shuttingDown) {
             const ULONGLONG now = GetTickCount64();
-            const bool slow = !havePrevious || now - lastSlow >= 30000;
+            const bool slow = !havePrevious || now - lastSlow >= 30000 ||
+                              g_refreshRequested.exchange(false);
             DeviceSnapshot snapshot;
             try {
                 snapshot = collector.Collect(slow);

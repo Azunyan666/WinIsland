@@ -77,6 +77,7 @@ std::wstring BuildSettingsText(const cfg::Settings& settings) {
         text += L"UiScale=" + std::to_wstring(settings.uiScale) + L"\r\n";
     }
     text += L"[Dock]\r\nFisheye=" + std::to_wstring(settings.fisheye) + L"\r\n";
+    text += L"Visible=" + std::to_wstring(settings.dockVisible ? 1 : 0) + L"\r\n";
     text += L"[Weather]\r\nCity=" + settings.city + L"\r\n";
     text += L"AutoLocation=" + std::to_wstring(settings.autoLocation ? 1 : 0) + L"\r\n";
     return text;
@@ -126,6 +127,8 @@ Settings LoadSettings() {
     settings.city = city;
     settings.autoLocation = GetPrivateProfileIntW(
         L"Weather", L"AutoLocation", 1, path.c_str()) != 0;
+    settings.dockVisible = GetPrivateProfileIntW(
+        L"Dock", L"Visible", 1, path.c_str()) != 0;
     return settings;
 }
 
@@ -139,7 +142,8 @@ std::vector<DockItem> LoadDockItems() {
     std::vector<DockItem> items;
     const std::wstring path = DockPath();
     const int count = path.empty() ? 0 :
-        std::clamp<int>(GetPrivateProfileIntW(L"Dock", L"Count", 0, path.c_str()), 0, 64);
+        std::clamp<int>(GetPrivateProfileIntW(L"Dock", L"Count", 0, path.c_str()), 0,
+                        kMaxDockItems);
 
     for (int i = 0; i < count; ++i) {
         wchar_t section[32]{};
@@ -150,7 +154,7 @@ std::vector<DockItem> LoadDockItems() {
         const std::wstring type = ReadString(section, L"Type", path);
         if (type == L"Folder") {
             const int childCount = std::clamp<int>(GetPrivateProfileIntW(
-                section, L"ChildCount", 0, path.c_str()), 0, 32);
+                section, L"ChildCount", 0, path.c_str()), 0, kMaxFolderChildren);
             DockItem folder{
                 name.empty() ? L"文件夹" : name, L"", L"", Gdiplus::Color(255, 98, 133, 180),
                 L'F', DockEntryType::Folder, {}

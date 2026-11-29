@@ -6,9 +6,13 @@
 #include <string>
 #include <vector>
 
-#include "macisland_types.h"
+#include "winisland_types.h"
 
 namespace cfg {
+
+// Dock 容量上限：控制中心添加应用、加载 dock.ini 时共用同一组数字。
+constexpr int kMaxDockItems = 64;
+constexpr int kMaxFolderChildren = 32;
 
 struct Settings {
     int glass = 0;          // 0 高透明 / 1 平衡 / 2 清晰
@@ -16,6 +20,7 @@ struct Settings {
     bool autoLocation = true;
     std::wstring city;
     int uiScale = 0;        // 0 = 自动；100~200 = 固定档位
+    bool dockVisible = true;
     bool existed = false;   // 读取时配置文件是否已存在
 };
 

@@ -29,6 +29,12 @@ struct DeviceSnapshot {
     DeviceEntry headset;
 };
 
+// 状态文案：灵动岛设备页与控制中心设备页共用，保证两处说法一致。
+std::wstring DescribeDevice(const DeviceEntry& device);
+
+// 请求下一轮轮询强制做一次慢刷新（重新枚举蓝牙设备、读电量）。
+void RequestDeviceRefresh();
+
 // 启动后台轮询线程（分离运行）。快照变化时以 message 消息把 DeviceSnapshot*
 // 投递给 owner 窗口（由接收方 delete）。shuttingDown 置位、或 owner 失效时退出，
 // 退出时把 busy 复位为 false。

@@ -419,6 +419,9 @@ Bitmap* LoadShellIconBitmap(const std::wstring& path, bool parsingName) {
 Bitmap* LoadDockItemIcon(const DockItem& item) {
     if (item.type == DockEntryType::Folder) return nullptr;
     std::wstring path = item.iconFile;
+    // 打包应用（shell:AppsFolder\<AUMID>）没有可访问的文件路径，
+    // 只能按 shell 命名空间解析，图标由 shell 直接给出。
+    if (path.rfind(L"shell:", 0) == 0) return LoadShellIconBitmap(path, true);
     const bool shortcut =
         path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".lnk") == 0;
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {

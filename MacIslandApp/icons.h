@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "macisland_types.h"
+#include "winisland_types.h"
 
 std::wstring FindPackagedIcon(const wchar_t* filename);
 std::wstring ResolveExecutable(const wchar_t* filename);

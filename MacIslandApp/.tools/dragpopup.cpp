@@ -21,7 +21,7 @@ int wmain(int argc, wchar_t** argv) {
     const int y2 = _wtoi(argv[6]);
     const bool outside = argc > 7;
 
-    HWND dock = FindWindowW(L"MacIslandNativeWindow", L"MacIsland Dock");
+    HWND dock = FindWindowW(L"WinIslandNativeWindow", L"WinIsland Dock");
     if (!dock) {
         wprintf(L"dock not found\n");
         return 2;
@@ -33,7 +33,7 @@ int wmain(int argc, wchar_t** argv) {
 
     HWND popup = nullptr;
     for (int i = 0; i < 30 && !popup; ++i) {
-        popup = FindWindowW(L"MacIslandNativeWindow", L"MacIsland Dock Popup");
+        popup = FindWindowW(L"WinIslandNativeWindow", L"WinIsland Dock Popup");
         if (!popup) Sleep(5);
     }
     if (!popup) {

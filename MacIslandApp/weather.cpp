@@ -73,7 +73,7 @@ std::wstring HttpGetJson(const std::wstring& url) {
     const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-    HINTERNET session = WinHttpOpen(L"MacIsland/1.0",
+    HINTERNET session = WinHttpOpen(L"WinIsland/1.0",
                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return L"";

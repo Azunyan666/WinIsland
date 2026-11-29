@@ -3,7 +3,7 @@
 
 #pragma comment(lib, "user32.lib")
 
-// Posts a mouse message to a MacIsland window using client coordinates.
+// Posts a mouse message to a WinIsland window using client coordinates.
 // usage: poke <window title> <message hex> <x> <y> [repeat] [delayMs]
 int wmain(int argc, wchar_t** argv) {
     if (argc < 5) {

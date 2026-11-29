@@ -23,35 +23,22 @@
 #include <vector>
 
 #include "drawing.h"
+#include "miro_theme.h"
 #include "render_state.h"
 
-// 定义在 MacIsland.cpp：程序所在目录（带结尾反斜杠）
+// 定义在 WinIsland.cpp：程序所在目录（带结尾反斜杠）
 std::wstring ExecutableDirectory();
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
 
 using namespace Gdiplus;
+using namespace miro;
 
 namespace {
 
 // ---------------------------------------------------------------- 设计令牌
-// 取自 Miro 设计系统（designs/miro/DESIGN.md）
-Color Canvas() { return Color(255, 255, 255, 255); }
-Color Surface() { return Color(255, 247, 248, 250); }
-Color SurfaceSoft() { return Color(255, 250, 251, 252); }
-Color Hairline() { return Color(255, 224, 226, 232); }
-Color HairlineSoft() { return Color(255, 238, 240, 243); }
-Color HairlineStrong() { return Color(255, 199, 202, 213); }
-Color Ink() { return Color(255, 28, 28, 30); }
-Color Charcoal() { return Color(255, 44, 44, 52); }
-Color Slate() { return Color(255, 85, 90, 106); }
-Color Steel() { return Color(255, 107, 111, 126); }
-Color Stone() { return Color(255, 142, 145, 160); }
-Color BrandYellow() { return Color(255, 255, 208, 47); }
-Color SurfaceYellow() { return Color(255, 255, 244, 196); }
-Color YellowDark() { return Color(255, 116, 96, 25); }
-Color BrandBlue() { return Color(255, 66, 98, 255); }
+// 颜色取自 miro_theme.h（Miro 设计系统），使用说明与控制中心共用同一套色值。
 
 // 逻辑像素 → 物理像素的浮点换算
 REAL S(REAL logical) { return logical * g_uiScale; }
@@ -287,7 +274,7 @@ std::wstring ReadReadmeText() {
     FILE* file = nullptr;
     if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) {
         return L"未找到使用说明文件：\n" + path +
-               L"\n请确认 README.md 与 MacIsland.exe 放在同一目录。";
+               L"\n请确认 README.md 与 WinIsland.exe 放在同一目录。";
     }
     std::string raw;
     fseek(file, 0, SEEK_END);
@@ -676,9 +663,9 @@ void RebuildLayout(Graphics& graphics, int clientW, int clientH) {
         Line title;
         title.y = 0;
         title.h = S(35);
-        title.segs.push_back({L"MacIsland 使用说明", 3,
+        title.segs.push_back({L"WinIsland 使用说明", 3,
                               static_cast<REAL>(s.contentX), 0,
-                              Measure(graphics, L"MacIsland 使用说明", s.fonts.hero)});
+                              Measure(graphics, L"WinIsland 使用说明", s.fonts.hero)});
         hero.lines.push_back(std::move(title));
 
         const std::wstring subtitleText =
@@ -996,7 +983,7 @@ void DrawHeader(Graphics& graphics, int clientW) {
 
     DrawRun(graphics, L"使用说明", fonts.h3, Ink(), badgeX + badge + S(14),
             headerH / 2 - S(23));
-    DrawRun(graphics, L"MacIsland 桌面组件", fonts.caption, Stone(),
+    DrawRun(graphics, L"WinIsland 桌面组件", fonts.caption, Stone(),
             badgeX + badge + S(14), headerH / 2 + S(1));
 
     // 圆形关闭按钮
@@ -1480,7 +1467,7 @@ void ShowHelpWindow(HWND owner) {
         windowClass.hInstance = instance;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         windowClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
-        windowClass.lpszClassName = L"MacIslandHelp";
+        windowClass.lpszClassName = L"WinIslandHelp";
         classReady = RegisterClassExW(&windowClass) != 0;
         if (!classReady) return;
     }
@@ -1501,8 +1488,8 @@ void ShowHelpWindow(HWND owner) {
     g_help.clientH = 0;
     g_help.layoutValid = false;
 
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"MacIslandHelp",
-                                  L"MacIsland 使用说明",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"WinIslandHelp",
+                                  L"WinIsland 使用说明",
                                   WS_POPUP, x, y, width, height, owner, nullptr,
                                   instance, nullptr);
     if (!window) return;
@@ -1517,6 +1504,43 @@ void ShowHelpWindow(HWND owner) {
     SetForegroundWindow(window);
     SetFocus(window);
     InvalidateRect(window, nullptr, FALSE);
+}
+
+void RefreshHelpWindowForScale() {
+    if (!g_help.window || !IsWindow(g_help.window)) return;
+    g_help.fonts.Clear();
+    BuildFonts(g_help.fonts);
+    g_help.clientW = 0;
+    g_help.clientH = 0;
+    g_help.layoutValid = false;
+
+    RECT current{};
+    GetWindowRect(g_help.window, &current);
+    const int centerX = (current.left + current.right) / 2;
+    const int centerY = (current.top + current.bottom) / 2;
+
+    HMONITOR monitor = MonitorFromWindow(g_help.window, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(monitor, &info);
+    const int workW = info.rcWork.right - info.rcWork.left;
+    const int workH = info.rcWork.bottom - info.rcWork.top;
+    int width = ScalePx(1000);
+    int height = ScalePx(780);
+    width = std::min(width, std::max(ScalePx(720), workW - ScalePx(80)));
+    height = std::min(height, std::max(ScalePx(520), workH - ScalePx(80)));
+    int x = centerX - width / 2;
+    int y = centerY - height / 2;
+    x = std::clamp(x, static_cast<int>(info.rcWork.left),
+                   static_cast<int>(info.rcWork.right) - width);
+    y = std::clamp(y, static_cast<int>(info.rcWork.top),
+                   static_cast<int>(info.rcWork.bottom) - height);
+    SetWindowPos(g_help.window, nullptr, x, y, width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(g_help.window, nullptr, FALSE);
+}
+
+void CloseHelpWindow() {
+    if (g_help.window && IsWindow(g_help.window)) DestroyWindow(g_help.window);
 }
 
 bool HelpRequested(int argc, wchar_t** argv) {

@@ -120,19 +120,24 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
         graphics.DrawPath(&selectedEdge, &selected);
     }
 
-    const REAL downloadsCenter = DockSpecialCenter(count, DockSpecial::Downloads);
-    if (g_downloadsIcon) {
-        graphics.DrawImage(g_downloadsIcon,
-            RectF(downloadsCenter - 23.0f, iconY - 1.0f, 46.0f, 46.0f));
-    } else {
-        DrawWindowsLogo(graphics, downloadsCenter - 15, iconY + 5, 30,
-                        Color(238, 124, 187, 255));
-    }
+    // WinIsland 入口：与 exe / 托盘 / 控制中心同款品牌图形（黄底 + 黑胶囊）
+    const REAL brandCenter = DockSpecialCenter(count, DockSpecial::WinIsland);
+    const REAL brandX = brandCenter - 23.0f;
+    const REAL brandY = iconY - 1.0f;
+    GraphicsPath brand;
+    AddRoundRect(brand, brandX, brandY, 46.0f, 46.0f, 13.0f);
+    SolidBrush brandFill(Color(255, 255, 208, 47));
+    graphics.FillPath(&brandFill, &brand);
+    GraphicsPath brandCapsule;
+    AddRoundRect(brandCapsule, brandX + 46.0f * 0.23f, brandY + 46.0f * 0.39f,
+                 46.0f * 0.54f, 46.0f * 0.22f, 46.0f * 0.11f);
+    SolidBrush capsuleFill(Color(255, 28, 28, 30));
+    graphics.FillPath(&capsuleFill, &brandCapsule);
     if (g_dockHoverX >= DockLeftSectionWidth(count) &&
-        DockSpecialAtX(count, g_dockHoverX) == DockSpecial::Downloads) {
+        DockSpecialAtX(count, g_dockHoverX) == DockSpecial::WinIsland) {
         Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);
         GraphicsPath selected;
-        AddRoundRect(selected, downloadsCenter - 25, iconY - 2, 50, 50, 12);
+        AddRoundRect(selected, brandCenter - 25, iconY - 2, 50, 50, 12);
         graphics.DrawPath(&selectedEdge, &selected);
     }
 
@@ -157,7 +162,7 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
     const DockSpecial hoveredSpecial = DockSpecialAtX(count, g_dockHoverX);
     if (hoveredSpecial != DockSpecial::None) {
         std::wstring name = hoveredSpecial == DockSpecial::Stack ? L"图片" :
-            (hoveredSpecial == DockSpecial::Downloads ? L"下载" : L"回收站");
+            (hoveredSpecial == DockSpecial::WinIsland ? L"WinIsland" : L"回收站");
         DrawDockTooltip(graphics, DockSpecialCenter(count, hoveredSpecial), name);
     }
     if (g_dockDragging && g_dockDragTarget >= 0) {
@@ -222,12 +227,7 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
 namespace {
 
 std::wstring DeviceStatusText(const mi::DeviceEntry& device) {
-    if (device.present) {
-        if (device.bluetooth) return L"蓝牙已连接";
-        if (!device.transport.empty()) return L"已连接 · " + device.transport;
-        return L"已连接";
-    }
-    return device.paired ? L"未连接" : L"未检测到";
+    return mi::DescribeDevice(device);
 }
 
 // 一行设备：图标 + 名称 + 连接状态 + 电量（读不到时显示「—」）

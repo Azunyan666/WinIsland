@@ -33,7 +33,7 @@ int wmain(int argc, wchar_t** argv) {
 
     HWND popup = nullptr;
     for (int attempt = 0; attempt < 40 && !popup; ++attempt) {
-        popup = FindWindowW(L"MacIslandNativeWindow", L"MacIsland Dock Popup");
+        popup = FindWindowW(L"WinIslandNativeWindow", L"WinIsland Dock Popup");
         if (!popup) Sleep(2);
     }
     if (!popup) {

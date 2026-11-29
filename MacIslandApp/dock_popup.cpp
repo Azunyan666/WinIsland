@@ -115,8 +115,8 @@ void ShowDockPopupWindow() {
 
     if (!g_dockPopup) {
         const DWORD extendedStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        g_dockPopup = CreateWindowExW(extendedStyle, L"MacIslandNativeWindow",
-            L"MacIsland Dock Popup", WS_POPUP, x, y, physicalWidth, physicalHeight,
+        g_dockPopup = CreateWindowExW(extendedStyle, L"WinIslandNativeWindow",
+            L"WinIsland Dock Popup", WS_POPUP, x, y, physicalWidth, physicalHeight,
             g_dock, nullptr, GetModuleHandleW(nullptr),
             reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::DockPopup)));
     }
@@ -290,14 +290,14 @@ void BeginInlineTitleEdit() {
         windowClass.lpfnWndProc = InlineTitleHostProc;
         windowClass.hInstance = instance;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
-        windowClass.lpszClassName = L"MacIslandInlineEdit";
+        windowClass.lpszClassName = L"WinIslandInlineEdit";
         hostClassReady = RegisterClassExW(&windowClass) != 0;
         if (!hostClassReady) {
             g_dockPopupTitleEditing = false;
             return;
         }
     }
-    g_inlineEditHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MacIslandInlineEdit", L"",
+    g_inlineEditHost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"WinIslandInlineEdit", L"",
                                        WS_POPUP, popupRect.left + fieldX, popupRect.top + fieldY,
                                        fieldWidth, fieldHeight, g_dockPopup, nullptr, instance, nullptr);
     if (!g_inlineEditHost) {

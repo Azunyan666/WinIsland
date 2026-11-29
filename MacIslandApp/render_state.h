@@ -1,7 +1,7 @@
 #pragma once
 
-// 主程序（MacIsland.cpp）与渲染模块（render.cpp）共享的运行时状态。
-// 定义都在 MacIsland.cpp；这里只做 extern 声明与 DPI 换算。
+// 主程序（WinIsland.cpp）与渲染模块（render.cpp）共享的运行时状态。
+// 定义都在 WinIsland.cpp；这里只做 extern 声明与 DPI 换算。
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "devices.h"
-#include "macisland_types.h"
+#include "winisland_types.h"
 
 extern UINT g_uiDpi;
 extern Gdiplus::REAL g_uiScale;
@@ -59,11 +59,9 @@ extern bool g_mediaPlaying;
 // Dock
 extern HWND g_dock;
 extern bool g_dockButtonHeld;   // Dock 拖拽与弹层拖拽共享的左键按下状态
-extern std::wstring g_downloadsPath;
 extern std::wstring g_picturesPath;
 extern std::vector<DockItem> g_dockItems;
 extern std::vector<Gdiplus::Bitmap*> g_dockIcons;
-extern Gdiplus::Bitmap* g_downloadsIcon;
 extern Gdiplus::Bitmap* g_recycleBinIcon;
 extern int g_fisheyeLevel;
 extern int g_dockHoverX;
@@ -80,7 +78,7 @@ extern int g_popupDragDockX;
 extern bool g_popupDragOverDock;
 extern std::vector<DockPopupEntry> g_dockPopupEntries;
 
-// 文本 / 格式化辅助（定义在 MacIsland.cpp）
+// 文本 / 格式化辅助（定义在 WinIsland.cpp）
 std::wstring CurrentTime();
 std::wstring CurrentDate();
 std::wstring BatteryText();

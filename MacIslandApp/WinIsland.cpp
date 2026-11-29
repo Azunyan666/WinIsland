@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <cwchar>
+#include <cwctype>
 #include <cstring>
 #include <algorithm>
 #include <iterator>
@@ -32,7 +33,8 @@
 #include <winhttp.h>
 #include "weather.h"
 #include "icons.h"
-#include "macisland_types.h"
+#include "start_menu.h"
+#include "winisland_types.h"
 #include "config.h"
 #include "ui_theme.h"
 #include "drawing.h"
@@ -46,6 +48,9 @@
 #include "media.h"
 #include "devices.h"
 #include "help.h"
+#include "control_center.h"
+#include "tray.h"
+#include "app_settings.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <ipifcons.h>
@@ -90,6 +95,8 @@ constexpr UINT kFishEyeSoft = 1202;
 constexpr UINT kFishEyeStrong = 1203;
 constexpr UINT kAddDockApp = 1301;
 constexpr UINT kRemoveDockApp = 1302;
+constexpr UINT kAddDockFromStartMenu = 1303;
+constexpr UINT kOpenControlCenter = 1701;
 constexpr UINT WM_APP_EXIT = WM_APP + 1;
 constexpr UINT WM_APP_WEATHER = WM_APP + 2;
 constexpr UINT WM_APP_MEDIA = WM_APP + 3;
@@ -113,6 +120,7 @@ constexpr UINT kBarCollapseIsland = 1442;
 constexpr UINT kBarShowDock = 1443;
 constexpr UINT kBarHelp = 1451;
 constexpr UINT kBarAbout = 1452;
+constexpr UINT kBarControlCenter = 1461;
 constexpr UINT kDockDissolveFolder = 1502;
 constexpr UINT kDockEmptyRecycleBin = 1503;
 constexpr UINT kDockOpenRecycleBin = 1504;
@@ -182,9 +190,7 @@ ULONGLONG g_networkOutPerSecond = 0;
 bool g_hasNetworkAdapter = false;
 std::vector<DockItem> g_dockItems;
 std::vector<Bitmap*> g_dockIcons;
-Bitmap* g_downloadsIcon = nullptr;
 Bitmap* g_recycleBinIcon = nullptr;
-std::wstring g_downloadsPath;
 std::wstring g_picturesPath;
 Bitmap* g_albumArt = nullptr;
 mi::DeviceEntry g_deviceMouse;
@@ -225,7 +231,7 @@ REAL ComputeAutoUiScale(HMONITOR monitor = nullptr) {
 
     // 逻辑高度（系统 DPI 之后）：这才是界面实际拥有的布局空间
     const REAL logicalHeight = static_cast<REAL>(physicalHeight) / g_uiScale;
-    // 基准不是 1080，而是 900：MacIsland 的 Dock/顶部栏/岛都是"小而精"的元素，
+    // 基准不是 1080，而是 900：WinIsland 的 Dock/顶部栏/岛都是"小而精"的元素，
     // 在 1080 逻辑高度下按 1.0 绘制会显得偏小，取 900 让常规屏也能得到 ~1.1~1.2 的加成。
     REAL factor = logicalHeight / 900.0f;
     // 超宽屏按宽度再压一点，避免 Dock 撑出屏幕
@@ -268,6 +274,7 @@ void SaveSettings() {
     settings.autoLocation = g_weatherAutoLocation;
     settings.city = g_weatherCity;
     settings.uiScale = g_uiScaleConfigured;
+    settings.dockVisible = g_dock ? IsWindowVisible(g_dock) != FALSE : true;
     cfg::SaveSettings(settings);
 }
 
@@ -469,17 +476,6 @@ void LoadDockItems() {
     }
 }
 
-std::wstring DownloadsFolderPath() {
-    PWSTR rawPath = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT, nullptr, &rawPath)) ||
-        !rawPath) {
-        return L"";
-    }
-    std::wstring result(rawPath);
-    CoTaskMemFree(rawPath);
-    return result;
-}
-
 std::wstring PicturesFolderPath() {
     PWSTR rawPath = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr, &rawPath)) ||
@@ -533,10 +529,7 @@ Bitmap* CreateFolderDockIcon(const DockItem& folder) {
 
 
 void LoadDockIcons() {
-    g_downloadsPath = DownloadsFolderPath();
     g_picturesPath = PicturesFolderPath();
-    delete g_downloadsIcon;
-    g_downloadsIcon = g_downloadsPath.empty() ? nullptr : LoadShellIconBitmap(g_downloadsPath);
     delete g_recycleBinIcon;
     g_recycleBinIcon = LoadShellIconBitmap(
         L"::{645FF040-5081-101B-9F08-00AA002F954E}", true);
@@ -555,8 +548,6 @@ void ReleaseDockIcons() {
         delete icon;
     }
     g_dockIcons.clear();
-    delete g_downloadsIcon;
-    g_downloadsIcon = nullptr;
     delete g_recycleBinIcon;
     g_recycleBinIcon = nullptr;
 }
@@ -733,6 +724,7 @@ void ReorderDockItem(int source, int target) {
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
 }
 
 bool DockItemsCanBeCombined(int source, int target) {
@@ -743,7 +735,7 @@ bool DockItemsCanBeCombined(int source, int target) {
     const DockItem& right = g_dockItems[target];
     const size_t leftCount = left.type == DockEntryType::Folder ? left.children.size() : 1;
     const size_t rightCount = right.type == DockEntryType::Folder ? right.children.size() : 1;
-    return leftCount + rightCount <= 32;
+    return leftCount + rightCount <= static_cast<size_t>(cfg::kMaxFolderChildren);
 }
 
 void CombineDockItems(int source, int target) {
@@ -772,6 +764,7 @@ void CombineDockItems(int source, int target) {
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
 }
 
 void AddDockItemToFolder(int itemIndex, int folderIndex) {
@@ -781,7 +774,8 @@ void AddDockItemToFolder(int itemIndex, int folderIndex) {
     DockItem& folder = g_dockItems[folderIndex];
     DockItem& item = g_dockItems[itemIndex];
     const size_t itemCount = item.type == DockEntryType::Folder ? item.children.size() : 1;
-    if (folder.children.size() + itemCount > 32) return;
+    if (folder.children.size() + itemCount >
+        static_cast<size_t>(cfg::kMaxFolderChildren)) return;
 
     if (item.type == DockEntryType::Folder) {
         folder.children.insert(folder.children.end(),
@@ -797,6 +791,7 @@ void AddDockItemToFolder(int itemIndex, int folderIndex) {
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
 }
 
 void UpdateWindowPosition(HWND window, WindowKind kind);
@@ -876,7 +871,7 @@ HMENU CreateMenuBarPopup(int item) {
         AppendMenuW(menu, MF_STRING, kBarDownloads, L"打开下载文件夹");
         AppendMenuW(menu, MF_STRING, kBarSettings, L"打开 Windows 设置");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kBarExit, L"退出 MacIsland");
+        AppendMenuW(menu, MF_STRING, kBarExit, L"退出 WinIsland");
         break;
     case 1:
         AppendMenuW(menu, MF_STRING, kBarClipboard, L"打开剪贴板面板");
@@ -906,8 +901,10 @@ HMENU CreateMenuBarPopup(int item) {
         AppendMenuW(menu, MF_STRING, kBarShowDock, L"显示 Dock");
         break;
     case 5:
+        AppendMenuW(menu, MF_STRING, kBarControlCenter, L"控制中心...");
         AppendMenuW(menu, MF_STRING, kBarHelp, L"使用说明");
-        AppendMenuW(menu, MF_STRING, kBarAbout, L"关于 MacIsland");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kBarAbout, L"关于 WinIsland");
         break;
     }
     return menu;
@@ -953,13 +950,16 @@ void HandleMenuBarCommand(UINT command) {
         UpdateWindowPosition(g_dock, WindowKind::Dock);
         Render(g_dock, WindowKind::Dock);
         break;
+    case kBarControlCenter:
+        CollapseIslandForDialog();
+        ShowControlCenter(g_menuBar, ControlCenterTab::Dock);
+        break;
     case kBarHelp:
         ShowHelpWindow(g_menuBar);
         break;
     case kBarAbout:
-        MessageBoxW(g_menuBar,
-            L"MacIsland\nWindows 桌面风格组件\n\n使用右键菜单调整外观和 Dock。",
-            L"关于 MacIsland", MB_OK | MB_ICONINFORMATION);
+        CollapseIslandForDialog();
+        ShowControlCenter(g_menuBar, ControlCenterTab::About);
         break;
     }
 }
@@ -1190,6 +1190,8 @@ void Render(HWND window, WindowKind kind) {
 }
 
 void CloseAllWindows() {
+    CloseControlCenter();
+    CloseHelpWindow();
     CloseDockPopup();
     const HWND island = g_window;
     const HWND menuBar = g_menuBar;
@@ -1217,10 +1219,32 @@ std::wstring PickApplicationFile(HWND owner) {
     return GetOpenFileNameW(&dialog) ? std::wstring(file) : L"";
 }
 
-void AddDockApplication(HWND owner) {
-    const std::wstring path = PickApplicationFile(owner);
-    if (path.empty()) return;
+bool AppendDockItem(const std::wstring& name, const std::wstring& command,
+                    const std::wstring& iconFile) {
+    if (g_dockItems.size() >= static_cast<size_t>(cfg::kMaxDockItems)) return false;
+    CloseDockPopup();
+    const wchar_t glyph = name.empty() ? L'A' : name.front();
+    g_dockItems.push_back({
+        name, command, iconFile, Color(255, 67, 126, 180), glyph
+    });
+    // 增量：只向 Shell 读新条目的一枚图标，保持 g_dockIcons 与 g_dockItems 平行
+    if (g_dockIcons.size() + 1 == g_dockItems.size()) {
+        const DockItem& item = g_dockItems.back();
+        g_dockIcons.push_back(item.type == DockEntryType::Folder
+                                  ? CreateFolderDockIcon(item)
+                                  : LoadDockItemIcon(item));
+    } else {
+        ReloadDockIcons();
+    }
+    SaveDockItems();
+    UpdateWindowPosition(g_dock, WindowKind::Dock);
+    Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
+    return true;
+}
 
+void AddDockItemFromPath(const std::wstring& path) {
+    if (path.empty()) return;
     std::wstring name;
     SHFILEINFOW info{};
     if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_DISPLAYNAME)) {
@@ -1234,15 +1258,13 @@ void AddDockApplication(HWND owner) {
                             _wcsicmp(name.c_str() + name.size() - 4, L".url") == 0)) {
         name.resize(name.size() - 4);
     }
+    AppendDockItem(name, path, path);
+}
 
-    const wchar_t glyph = name.empty() ? L'A' : name.front();
-    g_dockItems.push_back({
-        name, path, path, Color(255, 67, 126, 180), glyph
-    });
-    ReloadDockIcons();
-    SaveDockItems();
-    UpdateWindowPosition(g_dock, WindowKind::Dock);
-    Render(g_dock, WindowKind::Dock);
+void AddDockApplication(HWND owner) {
+    const std::wstring path = PickApplicationFile(owner);
+    if (path.empty()) return;
+    AddDockItemFromPath(path);
 }
 
 void RemoveDockApplication(int index) {
@@ -1259,6 +1281,7 @@ void RemoveDockApplication(int index) {
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
 }
 
 void DissolveDockFolder(int index) {
@@ -1272,6 +1295,7 @@ void DissolveDockFolder(int index) {
     SaveDockItems();
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     Render(g_dock, WindowKind::Dock);
+    ControlCenterOnDockChanged();
 }
 
 void ShowRecycleBinMenu(HWND owner) {
@@ -1338,7 +1362,9 @@ LRESULT CALLBACK TextInputProc(HWND window, UINT message, WPARAM wParam, LPARAM 
 }
 
 
-std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
+// 通用单行输入小窗：标题、上方说明和最大长度可定制。
+std::wstring PromptText(HWND owner, const wchar_t* title, const wchar_t* label,
+                        const std::wstring& current, int maxLength, bool* accepted) {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     static bool classReady = false;
     if (!classReady) {
@@ -1347,7 +1373,7 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
         windowClass.lpfnWndProc = TextInputProc;
         windowClass.hInstance = instance;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        windowClass.lpszClassName = L"MacIslandTextInput";
+        windowClass.lpszClassName = L"WinIslandTextInput";
         classReady = RegisterClassExW(&windowClass) != 0;
         if (!classReady) return current;
     }
@@ -1364,16 +1390,16 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
 
     g_inputAccepted = false;
     g_inputText = current;
-    g_inputWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MacIslandTextInput",
-                                   L"重命名文件夹", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+    g_inputWindow = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"WinIslandTextInput",
+                                   title, WS_POPUP | WS_CAPTION | WS_SYSMENU,
                                    x, y, dialogWidth, dialogHeight, owner, nullptr, instance,
                                    nullptr);
     if (!g_inputWindow) return current;
 
     const HFONT uiFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-    HWND label = CreateWindowExW(0, L"STATIC", L"文件夹名称", WS_CHILD | WS_VISIBLE,
-                                 ScalePx(20), ScalePx(12), ScalePx(200), ScalePx(18),
-                                 g_inputWindow, nullptr, instance, nullptr);
+    HWND labelText = CreateWindowExW(0, L"STATIC", label, WS_CHILD | WS_VISIBLE,
+                                     ScalePx(20), ScalePx(12), ScalePx(340), ScalePx(18),
+                                     g_inputWindow, nullptr, instance, nullptr);
     g_inputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", current.c_str(),
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                   ScalePx(20), ScalePx(34), ScalePx(340), ScalePx(26),
@@ -1393,12 +1419,12 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)),
                                         instance, nullptr);
     if (uiFont) {
-        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
+        SendMessageW(labelText, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
         SendMessageW(g_inputEdit, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
         SendMessageW(okButton, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
         SendMessageW(cancelButton, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
     }
-    SendMessageW(g_inputEdit, EM_SETLIMITTEXT, 32, 0);
+    SendMessageW(g_inputEdit, EM_SETLIMITTEXT, static_cast<WPARAM>(maxLength), 0);
     SendMessageW(g_inputEdit, EM_SETSEL, 0, -1);
 
     ShowWindow(g_inputWindow, SW_SHOW);
@@ -1411,7 +1437,12 @@ std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    if (accepted) *accepted = g_inputAccepted;
     return g_inputAccepted ? g_inputText : current;
+}
+
+std::wstring PromptFolderName(HWND owner, const std::wstring& current) {
+    return PromptText(owner, L"重命名文件夹", L"文件夹名称", current, 32, nullptr);
 }
 
 void ShowContextMenu(HWND owner) {
@@ -1424,8 +1455,11 @@ void ShowContextMenu(HWND owner) {
         return;
     }
     const int hovered = dockMenu ? HoveredDockIndex() : -1;
+    AppendMenuW(menu, MF_STRING, kOpenControlCenter, L"打开控制中心...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     if (dockMenu) {
         AppendMenuW(menu, MF_STRING, kAddDockApp, L"添加应用到 Dock...");
+        AppendMenuW(menu, MF_STRING, kAddDockFromStartMenu, L"从开始菜单添加应用...");
         if (hovered >= 0) {
             std::wstring removeLabel = L"从 Dock 移除“" + g_dockItems[hovered].name + L"”";
             AppendMenuW(menu, MF_STRING, kRemoveDockApp, removeLabel.c_str());
@@ -1469,7 +1503,7 @@ void ShowContextMenu(HWND owner) {
     swprintf_s(scaleLabel, L"界面缩放（当前 %d%%）", currentScale);
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scaleMenu), scaleLabel);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 MacIsland");
+    AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 WinIsland");
     POINT cursor{};
     GetCursorPos(&cursor);
     SetForegroundWindow(owner);
@@ -1477,8 +1511,16 @@ void ShowContextMenu(HWND owner) {
                                          cursor.x, cursor.y, 0, owner, nullptr);
     DestroyMenu(menu);
     switch (selected) {
+    case kOpenControlCenter:
+        CollapseIslandForDialog();
+        ShowControlCenter(owner, ControlCenterTab::Dock);
+        return;
     case kAddDockApp:
         AddDockApplication(owner);
+        return;
+    case kAddDockFromStartMenu:
+        CollapseIslandForDialog();
+        ShowControlCenter(owner, ControlCenterTab::Dock, true);
         return;
     case kRemoveDockApp:
         RemoveDockApplication(hovered);
@@ -1504,8 +1546,7 @@ void ShowContextMenu(HWND owner) {
     case kFishEyeOff: g_fisheyeLevel = 0; break;
     case kFishEyeSoft: g_fisheyeLevel = 1; break;
     case kFishEyeStrong: g_fisheyeLevel = 2; break;
-    // 界面缩放：写进 settings.ini，提示用户重启生效（运行期改缩放要重建所有窗口和缓存，
-    // 在这里直接重建风险太大，不如提示重启）
+    // 界面缩放：写进 settings.ini 并立即重建所有窗口与字体，不重启
     case kScaleAuto:
     case kScale110:
     case kScale125:
@@ -1518,12 +1559,7 @@ void ShowContextMenu(HWND owner) {
         else if (selected == kScale150) percent = 150;
         else if (selected == kScale175) percent = 175;
         else if (selected == kScale200) percent = 200;
-        g_uiScaleConfigured = percent;
-        SaveSettings();
-        MessageBoxW(owner,
-                    percent == 0 ? L"界面缩放已设为自动。\n重启 MacIsland 后生效。"
-                                 : L"界面缩放已保存。\n重启 MacIsland 后生效。",
-                    L"MacIsland", MB_OK | MB_ICONINFORMATION);
+        ApplyUiScaleLive(percent, owner);
         return;
     }
     case kMenuExit:
@@ -1534,6 +1570,7 @@ void ShowContextMenu(HWND owner) {
     }
     SaveSettings();
     ApplySettings();
+    ControlCenterOnDockChanged();
 }
 
 // 把诊断写入 exe 目录下的 dock-launch.log
@@ -1860,10 +1897,8 @@ void StartLaunchTarget(const std::wstring& target) {
 void ActivateDockSpecial(HWND owner, DockSpecial special) {
     switch (special) {
     case DockSpecial::Stack: OpenDockStackPopup(); break;
-    case DockSpecial::Downloads:
-        if (!g_downloadsPath.empty()) {
-            ShellExecuteW(owner, L"open", g_downloadsPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        }
+    case DockSpecial::WinIsland:
+        ShowControlCenter(owner, ControlCenterTab::Dock);
         break;
     case DockSpecial::RecycleBin:
         ShellExecuteW(owner, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL);
@@ -2302,6 +2337,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         g_shuttingDown = true;
         CloseAllWindows();
         return 0;
+    case kShowControlCenter:
+        ShowControlCenter(g_window, ControlCenterTab::Dock);
+        return 0;
     case WM_APP_WEATHER: {
         std::unique_ptr<std::wstring> update(reinterpret_cast<std::wstring*>(lParam));
         {
@@ -2345,6 +2383,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (g_expanded && g_islandPage == IslandPage::Devices) {
             Render(g_window, WindowKind::Island);
         }
+        ControlCenterOnDeviceSnapshot();
         return 0;
     }
     case WM_DISPLAYCHANGE:
@@ -2357,6 +2396,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (g_dockPopup) {
             ShowDockPopupWindow();
         }
+        ControlCenterOnUiScaleChanged();
+        RefreshHelpWindowForScale();
         return 0;
     case WM_DPICHANGED: {
         // 按新显示器 DPI 重算缩放并重排重绘：PMv2 下系统不会替我们拉伸窗口
@@ -2369,6 +2410,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         Render(g_dock, WindowKind::Dock);
         Render(g_window, WindowKind::Island);
         if (g_dockPopup) ShowDockPopupWindow();
+        ControlCenterOnUiScaleChanged();
+        RefreshHelpWindowForScale();
         return 0;
     }
     case WM_CLOSE:
@@ -2529,6 +2572,110 @@ void LogProcessDiagnostics() {
               restricted ? 1 : 0, parentName.c_str());
 }
 
+// ---------------------------------------------------------------- app_settings.h
+int CurrentUiScalePercent() {
+    return static_cast<int>(std::lround(g_uiScale * 100.0f));
+}
+
+int ConfiguredUiScalePercent() { return g_uiScaleConfigured; }
+
+int CurrentGlassLevel() { return g_glassLevel; }
+
+void SetGlassLevel(int level) {
+    g_glassLevel = std::clamp(level, 0, 2);
+    SaveSettings();
+    ApplySettings();
+    ControlCenterOnDockChanged();  // 让控制中心的色卡 / 预览立即跟上
+}
+
+int CurrentFisheyeLevel() { return g_fisheyeLevel; }
+
+void SetFisheyeLevel(int level) {
+    g_fisheyeLevel = std::clamp(level, 0, 2);
+    SaveSettings();
+    ApplySettings();
+    ControlCenterOnDockChanged();
+}
+
+// 运行期切换缩放：所有窗口与字体都按 g_uiScale 重建，不重启。
+void ApplyUiScaleLive(int percent, HWND anchorWindow) {
+    if (percent != 0) percent = std::clamp(percent, 100, 200);
+    CloseDockPopup();
+    ResetDockDragState();
+    if (g_window) {
+        KillTimer(g_window, kAnimationTimerId);
+        g_islandAnimating = false;
+        g_animationTargetExpanded = g_expanded;
+    }
+    g_uiScaleConfigured = percent;
+    g_uiScaleMode = percent ? 1 : 0;
+    g_uiScaleOverride = percent ? static_cast<REAL>(percent) / 100.0f : 0.0f;
+    const UINT dpi = anchorWindow ? GetDpiForWindow(anchorWindow) : g_uiDpi;
+    const HMONITOR monitor = MonitorFromWindow(
+        anchorWindow ? anchorWindow : g_window, MONITOR_DEFAULTTONEAREST);
+    RecomputeUiScale(dpi, monitor);
+    SaveSettings();
+
+    // 同一轮里连续重排重绘三次：布局 / 缓存 / 顶部栏状态都依赖新缩放，
+    // 第一次可能仍带着上一帧的窗口尺寸，后两次保证稳定。
+    for (int pass = 0; pass < 3; ++pass) {
+        UpdateWindowPosition(g_menuBar, WindowKind::MenuBar);
+        UpdateWindowPosition(g_dock, WindowKind::Dock);
+        UpdateWindowPosition(g_window, WindowKind::Island);
+        Render(g_menuBar, WindowKind::MenuBar);
+        Render(g_dock, WindowKind::Dock);
+        Render(g_window, WindowKind::Island);
+    }
+    RefreshMenuBarStatus();
+    RefreshHelpWindowForScale();
+    ControlCenterOnUiScaleChanged();
+}
+
+void SetWeatherPreference(const std::wstring& city, bool autoLocation) {
+    g_weatherCity = city;
+    g_weatherAutoLocation = autoLocation;
+    SaveSettings();
+    {
+        std::lock_guard<std::mutex> lock(g_weatherMutex);
+        g_weatherText = city.empty() ? (autoLocation ? L"正在自动定位天气…" : L"天气城市待配置")
+                                     : city + L"  正在获取天气…";
+    }
+    FetchWeatherAsync();
+    if (g_expanded) Render(g_window, WindowKind::Island);
+    ControlCenterOnDockChanged();
+}
+
+bool WeatherAutoLocation() { return g_weatherAutoLocation; }
+std::wstring WeatherCity() { return g_weatherCity; }
+
+bool DockVisible() { return g_dock && IsWindowVisible(g_dock); }
+
+void SetDockVisible(bool visible) {
+    if (!g_dock) return;
+    if (visible) {
+        UpdateWindowPosition(g_dock, WindowKind::Dock);
+        Render(g_dock, WindowKind::Dock);
+    } else {
+        CloseDockPopup();
+        ShowWindow(g_dock, SW_HIDE);
+    }
+    SaveSettings();
+    ControlCenterOnDockChanged();
+}
+
+void CollapseIslandForDialog() {
+    CloseDockPopup();
+    if (!g_window) return;
+    KillTimer(g_window, kAutoCollapseTimerId);
+    g_islandPointerInside = false;
+    if (g_expanded) StartIslandMorph(false);
+}
+
+void RequestAppExit() {
+    if (g_window) PostMessageW(g_window, WM_APP_EXIT, 0, 0);
+    else PostQuitMessage(0);
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     // 快捷方式启动助手模式：不建窗口、不抢单实例，只在后台完成 shell 启动后退出
     {
@@ -2584,10 +2731,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     const bool skipSingleton =
         GetEnvironmentVariableW(L"MACISLAND_NO_SINGLETON", noSingleton, 8) > 0;
     HANDLE singleInstance = skipSingleton ? nullptr :
-        CreateMutexW(nullptr, FALSE, L"Local\\MacIsland.SingleInstance");
+        CreateMutexW(nullptr, FALSE, L"Local\\WinIsland.SingleInstance");
     if (singleInstance && GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(singleInstance);
-        MessageBoxW(nullptr, L"MacIsland 已经在运行。", L"MacIsland",
+        // 已有实例：把「打开控制中心」转发给它，而不是弹一个「已经在运行」的框。
+        // 首份实例可能还在创建窗口，最多等 2 秒。
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (HWND existing = FindWindowW(L"WinIslandNativeWindow", L"WinIsland Island")) {
+                DWORD_PTR result = 0;
+                if (SendMessageTimeoutW(existing, kShowControlCenter, 0, 0,
+                                        SMTO_ABORTIFHUNG, 1500, &result)) {
+                    return 0;
+                }
+                break;
+            }
+            Sleep(200);
+        }
+        MessageBoxW(nullptr, L"WinIsland 已经在运行。", L"WinIsland",
                     MB_OK | MB_ICONINFORMATION);
         return 0;
     }
@@ -2624,7 +2784,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     }
     LoadDockIcons();
 
-    const wchar_t* className = L"MacIslandNativeWindow";
+    const wchar_t* className = L"WinIslandNativeWindow";
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.hInstance = instance;
@@ -2634,13 +2794,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     RegisterClassExW(&windowClass);
 
     const DWORD windowStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    g_menuBar = CreateWindowExW(windowStyle, className, L"MacIsland Menu Bar",
+    g_menuBar = CreateWindowExW(windowStyle, className, L"WinIsland Menu Bar",
         WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), kMenuBarH, nullptr, nullptr, instance,
         reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::MenuBar)));
-    g_dock = CreateWindowExW(windowStyle, className, L"MacIsland Dock", WS_POPUP,
+    g_dock = CreateWindowExW(windowStyle, className, L"WinIsland Dock", WS_POPUP,
         0, 0, DockWidth(), kDockH, nullptr, nullptr, instance,
         reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::Dock)));
-    g_window = CreateWindowExW(windowStyle, className, L"MacIsland Island", WS_POPUP,
+    g_window = CreateWindowExW(windowStyle, className, L"WinIsland Island", WS_POPUP,
         0, 0, kCollapsedW, kCollapsedH, nullptr, nullptr, instance,
         reinterpret_cast<void*>(static_cast<LONG_PTR>(WindowKind::Island)));
     if (!g_window || !g_menuBar || !g_dock) {
@@ -2666,8 +2826,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     Render(g_dock, WindowKind::Dock);
     Render(g_window, WindowKind::Island);
 
+    // Dock 的显隐是持久设置：上次在控制中心隐藏后，启动时保持隐藏
+    if (!cfg::LoadSettings().dockVisible) ShowWindow(g_dock, SW_HIDE);
+
+    InitTrayIcon(instance);
+
     if (arguments && HelpRequested(argumentCount, arguments)) {
         ShowHelpWindow(g_menuBar);
+    }
+    if (arguments && ControlCenterRequested(argumentCount, arguments)) {
+        ShowControlCenter(g_menuBar, ControlCenterTab::Dock);
     }
     if (arguments) LocalFree(arguments);
 
@@ -2677,6 +2845,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         DispatchMessageW(&message);
     }
 
+    CloseControlCenter();
+    CloseHelpWindow();
+    ShutdownTrayIcon();
     ReleaseDockIcons();
     ClearTextCache();
     g_layeredSurface.Release();

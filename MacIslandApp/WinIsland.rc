@@ -1,0 +1,35 @@
+// WinIsland 资源：exe 图标与版本信息。
+// 图标由同一套 Miro 品牌图形生成（黄底方块 + 黑色胶囊），
+// 托盘与控制中心在运行时绘制同款图标，避免不同 DPI 下发虚。
+
+#include "resource.h"
+
+IDI_APPICON ICON "WinIsland.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "WinIsland"
+            VALUE "FileDescription", "WinIsland desktop widget"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "WinIsland"
+            VALUE "OriginalFilename", "WinIsland.exe"
+            VALUE "ProductName", "WinIsland"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
