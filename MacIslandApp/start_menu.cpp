@@ -307,6 +307,45 @@ std::wstring ItemString(IShellItem2* item, const PROPERTYKEY& key) {
     return value;
 }
 
+// 「此电脑」「网络」「控制面板」不是程序，也没有 .lnk 文件：它们是 shell
+// 命名空间位置，Windows 开始菜单由系统直接列出。这里用 shell: 路径补进来，
+// 名称向 shell 要本地化显示名，图标和启动同样交给 shell。
+void CollectShellLocations(std::vector<CollectedApp>& apps) {
+    struct Location {
+        const wchar_t* parsingName;
+        const wchar_t* fallbackName;
+    };
+    static const Location kLocations[] = {
+        { L"shell:MyComputerFolder", L"此电脑" },
+        { L"shell:NetworkPlacesFolder", L"网络" },
+        { L"shell:ControlPanelFolder", L"控制面板" },
+    };
+    for (const Location& location : kLocations) {
+        std::wstring name;
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(location.parsingName, nullptr, &pidl, 0, nullptr)) &&
+            pidl) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(SHCreateItemFromIDList(pidl, IID_PPV_ARGS(&item))) && item) {
+                PWSTR display = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display)) &&
+                    display && display[0] != L'\0') {
+                    name = display;
+                }
+                if (display) CoTaskMemFree(display);
+                item->Release();
+            }
+            CoTaskMemFree(pidl);
+        }
+        if (name.empty()) name = location.fallbackName;
+        CollectedApp collected;
+        collected.app.name = name;
+        collected.app.command = location.parsingName;
+        collected.app.icon = collected.app.command;
+        apps.push_back(std::move(collected));
+    }
+}
+
 // 打包应用（商店 / MSIX）在开始菜单里没有 .lnk 文件，只能通过 AppsFolder
 // 拿到 AppUserModelID；用 shell:AppsFolder\<AUMID> 既能取图标也能交给 shell 启动。
 void CollectPackagedApps(std::vector<CollectedApp>& apps) {
@@ -373,6 +412,7 @@ std::vector<StartMenuApp> EnumerateStartMenuApps() {
         CoTaskMemFree(raw);
     }
     CollectPackagedApps(apps);
+    CollectShellLocations(apps);
 
     // 同一目标 + 同一参数视为同一个应用，只保留名字最短的入口
     // （“Multisim 14.0”比“NI Multisim 14.0”更接近主应用），

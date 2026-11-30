@@ -1043,7 +1043,8 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
                       F(view.X + 50, y + 6, view.Width - 50 - 100, 20));
                 DrawT(graphics, app.command.rfind(L"shell:AppsFolder", 0) == 0
                                     ? L"商店应用"
-                                    : L"桌面应用",
+                                    : (app.command.rfind(L"shell:", 0) == 0 ? L"系统位置"
+                                                                            : L"桌面应用"),
                       g_cc.fonts.micro, Stone(),
                       F(view.X + 50, y + 25, view.Width - 50 - 100, 16));
 

@@ -1,7 +1,8 @@
 #pragma once
 
-// 开始菜单应用目录：普通快捷方式（.lnk / .url）与打包（商店 / MSIX）应用。
-// 只负责枚举和命名，不读写 Dock 状态；打包应用用 shell:AppsFolder 路径表示，
+// 开始菜单应用目录：普通快捷方式（.lnk / .url）、打包（商店 / MSIX）应用，
+// 以及此电脑 / 网络 / 控制面板这类 shell 命名空间位置。
+// 只负责枚举和命名，不读写 Dock 状态；后两类用 shell: 路径表示，
 // 图标和启动都交给 Windows Shell 处理。
 
 #include <string>
