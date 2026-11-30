@@ -411,6 +411,30 @@ void ApplyEditFont() {
     }
 }
 
+// 单行 EDIT 的文字默认贴着控件顶端；把控件缩到一行文字的高度并放在
+// 36px 视觉底框正中，搜索框上下的留白才会一样。
+void PlaceEditInBox(HWND edit, const RECT& box) {
+    if (!edit) return;
+    int lineHeight = static_cast<int>(std::lround(20.0 * g_uiScale));
+    if (HFONT font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0))) {
+        HDC dc = GetDC(edit);
+        HGDIOBJ previous = SelectObject(dc, font);
+        TEXTMETRICW metrics{};
+        if (GetTextMetricsW(dc, &metrics)) lineHeight = metrics.tmHeight;
+        SelectObject(dc, previous);
+        ReleaseDC(edit, dc);
+    }
+    const int boxHeight = box.bottom - box.top - 2;
+    const int height = std::min(
+        boxHeight, lineHeight + static_cast<int>(std::lround(4.0 * g_uiScale)));
+    // 文字在 EDIT 里是按字体行高居中，字形本身偏上；整体下移 2 逻辑像素，
+    // 让上下留白在视觉上一致。
+    const int top = box.top + 1 + (boxHeight - height) / 2 +
+                    static_cast<int>(std::lround(2.0 * g_uiScale));
+    SetWindowPos(edit, HWND_TOP, box.left + 1, top, box.right - box.left - 2, height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 std::wstring EditText(HWND edit) {
     if (!edit) return L"";
     const int length = GetWindowTextLengthW(edit);
@@ -465,7 +489,9 @@ void BeginStartMenuLoad() {
     auto alive = g_aliveToken;
     std::thread([window, alive]() {
         std::vector<StartMenuApp> apps;
-        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        // 枚举要逐个读取快捷方式（IShellLink），后台线程没有消息循环；
+        // 用单线程套间会在大量 COM 调用后卡死，这里改用 MTA。
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
             apps = EnumerateStartMenuApps();
             CoUninitialize();
         }
@@ -956,17 +982,14 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
 
     if (g_cc.addMode == 0) {
         const RectF search(right.X + 20, right.Y + 114, right.Width - 40, 36);
+        // 底色由父窗口画满整个圆角框；EDIT 只负责文字，背景保持一致，
+        // 这样输入框缩到一行高度也不会露出一圈白边。
+        FillRound(graphics, SurfaceSoft(), RectF(S(search.X), S(search.Y),
+                                                 S(search.Width), S(search.Height)), S(10));
         OutlineRound(graphics, Hairline(), RectF(S(search.X), S(search.Y),
                                                  S(search.Width), S(search.Height)), S(10));
         g_cc.searchRect = ToRect(search);
-        if (g_cc.searchEdit && g_cc.window) {
-            // 内缩 1px，露出自绘的描边
-            SetWindowPos(g_cc.searchEdit, HWND_TOP, g_cc.searchRect.left + 1,
-                         g_cc.searchRect.top + 1,
-                         g_cc.searchRect.right - g_cc.searchRect.left - 2,
-                         g_cc.searchRect.bottom - g_cc.searchRect.top - 2,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        PlaceEditInBox(g_cc.searchEdit, g_cc.searchRect);
         const RectF view(right.X + 8, right.Y + 158, right.Width - 16,
                          right.Height - 158 - 12);
         g_cc.addViewport = ToRect(view);
@@ -1465,13 +1488,11 @@ void DrawAboutTab(Graphics& graphics, const Cards& cards) {
     const RectF cityBox(right.X + 20, right.Y + 280, right.Width - 40 - 104, 36);
     g_cc.cityEditRect = ToRect(cityBox);
     if (g_cc.cityEdit && g_cc.window) {
+        FillRound(graphics, SurfaceSoft(), RectF(S(cityBox.X), S(cityBox.Y),
+                                                 S(cityBox.Width), S(cityBox.Height)), S(10));
         OutlineRound(graphics, Hairline(), RectF(S(cityBox.X), S(cityBox.Y),
                                                  S(cityBox.Width), S(cityBox.Height)), S(10));
-        SetWindowPos(g_cc.cityEdit, HWND_TOP, g_cc.cityEditRect.left + 1,
-                     g_cc.cityEditRect.top + 1,
-                     g_cc.cityEditRect.right - g_cc.cityEditRect.left - 2,
-                     g_cc.cityEditRect.bottom - g_cc.cityEditRect.top - 2,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        PlaceEditInBox(g_cc.cityEdit, g_cc.cityEditRect);
     }
     const RectF save(right.X + right.Width - 20 - 92, right.Y + 280, 92, 36);
     FillRound(graphics, Ink(), RectF(S(save.X), S(save.Y), S(save.Width), S(save.Height)),
@@ -1997,6 +2018,19 @@ LRESULT CALLBACK ControlCenterProc(HWND window, UINT message, WPARAM wParam, LPA
     case WM_LBUTTONDOWN: {
         const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         SetFocus(window);
+        // 输入框只占视觉底框的中间一行，点到上下留白时也把焦点交给它
+        if (g_cc.addMode == 0 && g_cc.searchEdit &&
+            IsWindowVisible(g_cc.searchEdit) && PtInRect(&g_cc.searchRect, pt)) {
+            SetFocus(g_cc.searchEdit);
+            SendMessageW(g_cc.searchEdit, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if (g_cc.cityEdit && IsWindowVisible(g_cc.cityEdit) &&
+            PtInRect(&g_cc.cityEditRect, pt)) {
+            SetFocus(g_cc.cityEdit);
+            SendMessageW(g_cc.cityEdit, EM_SETSEL, 0, -1);
+            return 0;
+        }
         const HotRect* hot = HotAt(pt);
         if (hot && (hot->id == HotDockScroll || hot->id == HotAddScroll)) {
             StartScrollDrag(hot->id == HotDockScroll ? 1 : 2, pt);
@@ -2225,9 +2259,11 @@ void ShowControlCenter(HWND owner, ControlCenterTab tab, bool focusDockSearch) {
     g_aliveToken = std::make_shared<std::atomic<bool>>(true);
     if (!g_cc.fonts.ready) BuildFonts(g_cc.fonts);
 
+    // WS_CLIPCHILDREN：父窗口重绘（滚轮滚动、悬停）时不要覆盖搜索框等子控件，
+    // 否则子控件要等下一次重绘，文字会一闪一闪。
     HWND window = CreateWindowExW(WS_EX_APPWINDOW, L"WinIslandControlCenter",
-                                  L"WinIsland 控制中心", WS_POPUP, x, y, width, height,
-                                  owner, nullptr, instance, nullptr);
+                                  L"WinIsland 控制中心", WS_POPUP | WS_CLIPCHILDREN,
+                                  x, y, width, height, owner, nullptr, instance, nullptr);
     if (!window) return;
     g_cc.window = window;
     g_cc.tab = tab;
