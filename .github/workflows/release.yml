@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -11,10 +13,33 @@ permissions:
 jobs:
   windows-x64:
     runs-on: windows-latest
+    # Tag pushes always release. A normal push only releases when the commit
+    # message starts with "release: <version>", which lets us publish a build
+    # of the current main without moving an existing tag.
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(printf '%s\n' "$COMMIT_MESSAGE" | head -n1 | sed -n 's/^release:[[:space:]]*//p')"
+          fi
+          version="${version%%[[:space:]]*}"
+          if [ -z "$version" ]; then
+            echo "Cannot determine release version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -29,14 +54,14 @@ jobs:
 
       - name: Build installer
         shell: cmd
-        run: |
-          set "VERSION=%GITHUB_REF_NAME:~1%"
-          installer\build-installer.bat %VERSION%
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: installer\build-installer.bat %VERSION%
 
       - name: Build portable zip and checksums
         shell: powershell
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = "${{ steps.version.outputs.version }}"
           Compress-Archive -Path MacIslandApp\WinIsland.exe, MacIslandApp\batteryhub_ffi.dll, MacIslandApp\README.md, LICENSE -DestinationPath "dist\WinIsland-$version-portable.zip" -Force
           Get-ChildItem dist -File | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
@@ -46,7 +71,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          name: WinIsland ${{ github.ref_name }}
+          name: WinIsland v${{ steps.version.outputs.version }}
+          tag_name: ${{ steps.version.outputs.tag }}
           body_path: .github/release-notes.md
           fail_on_unmatched_files: true
           files: |
