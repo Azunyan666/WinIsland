@@ -54,12 +54,15 @@ BatteryHub 编译成独立的 `batteryhub_ffi.dll`，每 2 分钟在后台刷新
 - Windows 10 / Windows 11，x64；
 - 不需要 Rainmeter、Electron 或浏览器运行时。
 
-## 运行
+## 下载与安装
 
-1. 从源码编译（见下），或从 Releases 下载打包好的版本（如果已发布）；
-2. 把 `WinIsland.exe`、`batteryhub_ffi.dll` 和 `README.md` 放在同一目录，双击 `WinIsland.exe`；
-3. 程序常驻托盘：左键托盘图标打开控制中心，右键可以显示 / 隐藏 Dock、打开使用说明或退出；
-4. 程序为单实例运行，重复双击只会唤起正在运行的实例。
+- 从 [Releases](https://github.com/Azunyan666/WinIsland/releases/latest) 下载 `WinIsland-Setup-1.0.0.exe`；
+- 安装向导可以自行选择安装目录，并分别勾选是否创建**桌面快捷方式**和**开始菜单快捷方式**；
+- 安装按当前用户进行，不需要管理员权限；默认目录是 `%LOCALAPPDATA%\Programs\WinIsland`；
+- 程序会把 `settings.ini`、`dock.ini` 保存在安装目录，请选择当前账号可写的位置；
+- 不想安装也可以下载 `WinIsland-1.0.0-portable.zip`，解压后直接运行 `WinIsland.exe`。
+
+启动后程序常驻系统托盘：左键托盘图标打开控制中心，右键可以显示 / 隐藏 Dock、打开使用说明或退出。程序为单实例运行，重复双击只会唤起正在运行的实例。卸载可以在 Windows“设置 → 应用”里完成，也可以使用开始菜单里的卸载快捷方式，卸载时可以选择是否保留配置文件。
 
 完整用法见 [使用说明](MacIslandApp/README.md)，程序内的“帮助 → 使用说明”读取的是同一份文档。
 
@@ -98,5 +101,3 @@ third_party\build-batteryhub-ffi.bat
 - [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)（ferloom）：150 多款外设的电量协议，本项目通过 `batteryhub_ffi.dll` 调用；
 - [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)（krisgfx9）：BatteryHub 所基于的原始 C++ 项目；
 - 以及公开分享各厂商 HID 报文格式的社区作者。
-
-以上项目为本项目提供了设备协议实现，作者并未参与 WinIsland 的代码提交。

@@ -54,12 +54,15 @@ BatteryHub is built as a separate `batteryhub_ffi.dll` and refreshed in the back
 - Windows 10 / Windows 11, x64;
 - No Rainmeter, Electron or browser runtime.
 
-## Run it
+## Download and install
 
-1. Build it from source (below), or download a packaged build from Releases if one is available;
-2. Put `WinIsland.exe`, `batteryhub_ffi.dll` and `README.md` in the same folder and double-click `WinIsland.exe`;
-3. The app stays in the system tray: left-click the tray icon to open the control center; right-click to show / hide the Dock, open the manual or quit;
-4. It runs as a single instance — launching it again just brings up the running copy.
+- Download `WinIsland-Setup-1.0.0.exe` from [Releases](https://github.com/Azunyan666/WinIsland/releases/latest);
+- The wizard lets you choose the install folder and whether to create a **desktop shortcut** and a **Start Menu shortcut**;
+- It installs per user, without administrator rights; the default folder is `%LOCALAPPDATA%\Programs\WinIsland`;
+- `settings.ini` and `dock.ini` are saved in the install folder, so pick a location your account can write to;
+- Prefer no installer? Download `WinIsland-1.0.0-portable.zip`, extract it and run `WinIsland.exe`.
+
+The app stays in the system tray: left-click the tray icon to open the control center; right-click to show / hide the Dock, open the manual or quit. It runs as a single instance — launching it again just brings up the running copy. Uninstall from Windows Settings → Apps or the Start Menu shortcut; the uninstaller can keep your configuration files.
 
 The full manual is currently Chinese-only: [MacIslandApp/README.md](MacIslandApp/README.md) (the in-app Help → Manual shows the same file).
 
@@ -98,5 +101,3 @@ The device battery protocols come from [BatteryHub](https://github.com/ferloom/W
 - [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor) by ferloom — 150+ device battery protocols, called through `batteryhub_ffi.dll`;
 - [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) by krisgfx9 — the original C++ project BatteryHub is based on;
 - The community authors who published vendor HID report formats.
-
-These projects provide the device protocol implementations; their authors have not contributed code to WinIsland.

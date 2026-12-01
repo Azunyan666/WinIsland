@@ -39,3 +39,6 @@ MacIslandApp/.dsh-pilot/
 MacIslandApp/dock-launch.log
 MacIslandApp/dock-launch.log.1
 MacIslandApp/launch-error.log
+
+# 安装包与应用打包产物
+dist/
