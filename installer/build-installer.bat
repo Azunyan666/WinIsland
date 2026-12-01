@@ -5,6 +5,11 @@ rem The installer includes WinIsland.exe and batteryhub_ffi.dll, so build those 
 setlocal
 pushd "%~dp0.."
 
+rem Optional first argument: version such as 1.0.1 (defaults to 1.0.0).
+set "VERSION=%~1"
+if "%VERSION%"=="" set "VERSION=1.0.0"
+set "VERSION4=%VERSION%.0"
+
 if not exist "MacIslandApp\WinIsland.exe" (
   echo [ERROR] MacIslandApp\WinIsland.exe not found. Run MacIslandApp\build.bat first.
   popd
@@ -28,7 +33,7 @@ if not exist "MacIslandApp\batteryhub_ffi.dll" (
 )
 if not exist "dist" mkdir "dist"
 
-"%MAKENSIS%" /V2 "installer\WinIsland.nsi"
+"%MAKENSIS%" /V2 /DAPP_VERSION=%VERSION% /DAPP_VERSION4=%VERSION4% "installer\WinIsland.nsi"
 if errorlevel 1 (
   echo INSTALLER_BUILD_FAILED
   popd

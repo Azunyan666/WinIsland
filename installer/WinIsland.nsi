@@ -6,8 +6,13 @@ Unicode true
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
+!ifndef APP_VERSION
+  !define APP_VERSION "1.0.0"
+!endif
+!ifndef APP_VERSION4
+  !define APP_VERSION4 "1.0.0.0"
+!endif
 !define APP_NAME "WinIsland"
-!define APP_VERSION "1.0.0"
 !define APP_PUBLISHER "Azunyan666"
 !define APP_URL "https://github.com/Azunyan666/WinIsland"
 !define APP_EXE "WinIsland.exe"
@@ -25,7 +30,7 @@ XPStyle on
 
 Var StartMenuFolder
 
-VIProductVersion "1.0.0.0"
+VIProductVersion "${APP_VERSION4}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} 安装程序"

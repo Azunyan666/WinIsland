@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build WinIsland and batteryhub_ffi.dll
+        shell: cmd
+        run: MacIslandApp\build.bat
+
+      - name: Install NSIS
+        shell: powershell
+        run: choco install nsis --no-progress -y
+
+      - name: Build installer
+        shell: cmd
+        run: |
+          set "VERSION=%GITHUB_REF_NAME:~1%"
+          installer\build-installer.bat %VERSION%
+
+      - name: Build portable zip and checksums
+        shell: powershell
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          Compress-Archive -Path MacIslandApp\WinIsland.exe, MacIslandApp\batteryhub_ffi.dll, MacIslandApp\README.md, LICENSE -DestinationPath "dist\WinIsland-$version-portable.zip" -Force
+          Get-ChildItem dist -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: WinIsland ${{ github.ref_name }}
+          body_path: .github/release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/WinIsland-Setup-*.exe
+            dist/WinIsland-*-portable.zip
+            dist/SHA256SUMS.txt

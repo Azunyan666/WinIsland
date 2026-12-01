@@ -1,0 +1,35 @@
+# WinIsland
+
+原生 Windows 上的 macOS 风格顶部栏、灵动岛与 Dock。
+
+## 下载
+
+- **安装版** `WinIsland-Setup-*.exe`：按当前用户安装，不需要管理员权限。安装向导可以自行选择安装目录，并分别勾选是否创建**桌面快捷方式**和**开始菜单快捷方式**；默认目录是 `%LOCALAPPDATA%\Programs\WinIsland`。
+- **免安装版** `WinIsland-1.0.0-portable.zip`：解压后直接运行 `WinIsland.exe`。
+- `SHA256SUMS.txt`：上面两个文件的 SHA-256 校验值。
+
+> 安装包没有代码签名，首次运行 Windows SmartScreen 可能提示“Windows 已保护你的电脑”。点击“更多信息 → 仍要运行”即可。程序完全在本地运行，不会上传剪贴板、天气定位以外的数据。
+
+## 安装后
+
+程序常驻系统托盘：左键托盘图标打开控制中心，右键可以显示 / 隐藏 Dock、打开使用说明或退出。程序为单实例运行。`settings.ini` 和 `dock.ini` 保存在安装目录，卸载时可以选择保留。外设电量协议来自内置的 BatteryHub（GPL-3.0），最多支持 150 多款鼠标、键盘和耳机。
+
+完整说明见仓库 README：[简体中文](https://github.com/Azunyan666/WinIsland#readme) · [English](https://github.com/Azunyan666/WinIsland/blob/main/README.en.md)
+
+---
+
+# English
+
+A macOS-style menu bar, Dynamic Island and Dock for native Windows.
+
+## Downloads
+
+- **Installer** `WinIsland-Setup-*.exe` — per-user, no administrator rights. The wizard lets you choose the install folder and whether to create a desktop shortcut and a Start Menu shortcut. The default folder is `%LOCALAPPDATA%\Programs\WinIsland`.
+- **Portable** `WinIsland-1.0.0-portable.zip` — extract and run `WinIsland.exe`.
+- `SHA256SUMS.txt` — SHA-256 checksums for both files.
+
+> The installer is not code-signed, so Windows SmartScreen may warn on first run. Choose "More info → Run anyway". Everything runs locally.
+
+WinIsland lives in the system tray: left-click to open the control center, right-click to show / hide the Dock, open the manual or quit. Settings are stored in `settings.ini` and `dock.ini` next to the executable. Device battery protocols come from the bundled BatteryHub (GPL-3.0), covering 150+ mice, keyboards and headsets.
+
+License: [GNU GPL-3.0-or-later](https://github.com/Azunyan666/WinIsland/blob/main/LICENSE).
