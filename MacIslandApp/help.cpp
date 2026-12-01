@@ -1,5 +1,5 @@
 // 内置「使用说明」窗口：读取 README.md，解析成带层级的文档，
-// 用自绘界面按 Miro 设计系统展示（白色画布 / 亮黄点缀 / 黑色胶囊导航）。
+// 用自绘界面按 Miro 设计系统展示（白色画布 / 海蓝点缀 / 海蓝胶囊导航）。
 // 布局全部以逻辑像素书写，绘制时乘以 g_uiScale。
 
 #define WIN32_LEAN_AND_MEAN
@@ -1024,7 +1024,7 @@ void DrawSidebar(Graphics& graphics, int clientW, int clientH) {
         const REAL w = rect.right - rect.left;
         const REAL h = rect.bottom - rect.top;
         if (active) {
-            FillRoundRect(graphics, Ink(), x, y, w, h, h / 2);
+            FillRoundRect(graphics, Accent(), x, y, w, h, h / 2);
         } else if (hover) {
             FillRoundRect(graphics, Canvas(), x, y, w, h, h / 2);
             DrawRoundRectOutline(graphics, Hairline(), x, y, w, h, h / 2, std::max<REAL>(1, S(1)));
@@ -1069,7 +1069,7 @@ void DrawContent(Graphics& graphics, int clientW, int clientH) {
             break;
         }
         case BlockType::H2: {
-            FillRoundRect(graphics, BrandYellow(), static_cast<REAL>(g_help.contentX),
+            FillRoundRect(graphics, Accent(), static_cast<REAL>(g_help.contentX),
                           top + (item.lines.empty() ? 0 : (item.lines.front().h - S(18)) / 2),
                           S(4), S(18), S(2));
             for (const Line& line : item.lines) {
@@ -1104,7 +1104,7 @@ void DrawContent(Graphics& graphics, int clientW, int clientH) {
         case BlockType::Bullet: {
             if (!item.lines.empty()) {
                 const REAL cy = top + item.lines.front().y + item.lines.front().h / 2;
-                SolidBrush dot(BrandBlue());
+                SolidBrush dot(Accent());
                 const REAL radius = S(2.2);
                 graphics.FillEllipse(&dot, static_cast<REAL>(g_help.contentX) + S(5) - radius,
                                      cy - radius, radius * 2, radius * 2);

@@ -1,5 +1,5 @@
 // WinIsland 控制中心：独立的普通窗口，集中管理 Dock、外观、设备与启动项。
-// 视觉沿用 Miro 设计令牌（白底 / 亮黄 / 黑色胶囊），但布局与「使用说明」不同：
+// 视觉沿用 Miro 设计令牌（白底 / 黑色胶囊），点缀色换成图标的海蓝与青紫，布局与「使用说明」不同：
 // 固定标题栏 + 横向标签卡 + 板式两列卡片。全部尺寸以逻辑像素书写，绘制时乘以 g_uiScale。
 
 #define WIN32_LEAN_AND_MEAN
@@ -273,6 +273,17 @@ void FillRound(Graphics& graphics, Color color, const RectF& r, REAL radius) {
     GraphicsPath path;
     AddRoundRect(path, r.X, r.Y, r.Width, r.Height, radius);
     SolidBrush brush(color);
+    graphics.FillPath(&brush, &path);
+}
+
+// 选中的标签卡用图标同款的海蓝 → 紫蓝渐变
+void FillRoundGradient(Graphics& graphics, Color from, Color to, const RectF& r,
+                       REAL radius) {
+    if (r.Width <= 0 || r.Height <= 0) return;
+    GraphicsPath path;
+    AddRoundRect(path, r.X, r.Y, r.Width, r.Height, radius);
+    LinearGradientBrush brush(r, from, to, LinearGradientModeVertical);
+    brush.SetGammaCorrection(TRUE);
     graphics.FillPath(&brush, &path);
 }
 
@@ -699,7 +710,7 @@ void DrawCard(Graphics& graphics, const RectF& r) {
 
 void DrawHeader(Graphics& graphics) {
     const REAL W = ClientW();
-    // Miro 徽标：黄方块 + 黑胶囊
+    // 与 exe / 托盘同款的品牌图标
     DrawBadge(graphics, 28, 22, 40);
     DrawT(graphics, L"控制中心", g_cc.fonts.title, Ink(), F(84, 17, 300, 30));
     DrawT(graphics, L"WinIsland 设置与设备", g_cc.fonts.subtitle, Stone(),
@@ -760,17 +771,17 @@ void DrawTabs(Graphics& graphics) {
         const bool active = static_cast<int>(g_cc.tab) == i;
         const bool hover = g_cc.hoverId == HotTab && g_cc.hoverIndex == i;
         if (active) {
-            FillRound(graphics, BrandYellow(), RectF(S(r.X), S(r.Y), S(r.Width), S(r.Height)),
-                      S(16));
+            FillRoundGradient(graphics, Accent(), AccentCyan(),
+                              RectF(S(r.X), S(r.Y), S(r.Width), S(r.Height)), S(16));
         } else {
             FillRound(graphics, hover ? Surface() : Canvas(),
                       RectF(S(r.X), S(r.Y), S(r.Width), S(r.Height)), S(16));
             OutlineRound(graphics, Hairline(),
                          RectF(S(r.X), S(r.Y), S(r.Width), S(r.Height)), S(16));
         }
-        DrawT(graphics, titles[i], g_cc.fonts.tabTitle, active ? Ink() : Charcoal(),
+        DrawT(graphics, titles[i], g_cc.fonts.tabTitle, active ? Canvas() : Charcoal(),
               F(r.X + 16, r.Y + 14, r.Width - 32, 22));
-        DrawT(graphics, subs[i], g_cc.fonts.tabSub, active ? YellowDark() : Stone(),
+        DrawT(graphics, subs[i], g_cc.fonts.tabSub, active ? Canvas() : Stone(),
               F(r.X + 16, r.Y + 40, r.Width - 32, 18));
         g_cc.tabs[i] = ToRect(r);
         AddHot(HotTab, i, r);
@@ -816,7 +827,7 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
     wchar_t countText[32]{};
     swprintf_s(countText, L"%d / %d", static_cast<int>(g_dockItems.size()),
                cfg::kMaxDockItems);
-    DrawCapsule(graphics, countText, BrandYellow(), Ink(),
+    DrawCapsule(graphics, countText, Accent(), Canvas(),
                 left.X + left.Width - 20 - 58, left.Y + 16, 24, g_cc.fonts.caption, 10);
     DrawT(graphics, L"悬停行可调整顺序或移除", g_cc.fonts.cardSub, Stone(),
           F(left.X + 20, left.Y + 44, left.Width - 40, 18));
@@ -838,9 +849,7 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
                            S(viewport.Height)));
     if (g_dockItems.empty()) {
         const REAL cx = left.X + left.Width / 2;
-        FillRound(graphics, BrandYellow(),
-                  F(cx - 22, left.Y + 120, 44, 44), S(12));
-        FillRound(graphics, Ink(), F(cx - 12, left.Y + 138, 24, 8), S(4));
+        DrawBrandIcon(graphics, S(cx - 22), S(left.Y + 120), S(44));
         DrawT(graphics, L"Dock 里还没有应用", g_cc.fonts.bodyBold, Charcoal(),
               F(left.X + 20, left.Y + 184, left.Width - 40, 22),
               StringAlignmentCenter, false);
@@ -1029,9 +1038,9 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
                     graphics.DrawImage(icon, RectF(S(tile.X), S(tile.Y), S(tile.Width),
                                                    S(tile.Height)));
                 } else {
-                    FillRound(graphics, SurfaceYellow(), tile, S(9));
+                    FillRound(graphics, AccentSoft(), tile, S(9));
                     DrawT(graphics, app.name.empty() ? L"?" : std::wstring(1, app.name.front()),
-                          g_cc.fonts.caption, YellowDark(),
+                          g_cc.fonts.caption, AccentDeep(),
                           F(tile.X, tile.Y, tile.Width, tile.Height),
                           StringAlignmentCenter, false);
                 }
@@ -1059,13 +1068,13 @@ void DrawDockTab(Graphics& graphics, const Cards& cards) {
                           F(action.X, action.Y, action.Width, action.Height),
                           StringAlignmentCenter, false);
                 } else {
-                    FillRound(graphics, confirming ? BrandYellow()
-                                                  : hover ? BrandBlue()
-                                                          : Color(255, 238, 242, 255),
+                    FillRound(graphics, confirming ? AccentDeep()
+                                                  : hover ? Color(255, 31, 124, 184)
+                                                          : Color(255, 233, 241, 255),
                               RectF(S(action.X), S(action.Y), S(action.Width),
                                     S(action.Height)), S(14));
                     DrawT(graphics, confirming ? L"确认添加" : L"添加", g_cc.fonts.caption,
-                          confirming ? Ink() : hover ? Canvas() : BrandBlue(),
+                          confirming ? Canvas() : hover ? Canvas() : AccentDeep(),
                           F(action.X, action.Y, action.Width, action.Height),
                           StringAlignmentCenter, false);
                     AddHot(HotAddApp, static_cast<int>(i), action);
@@ -1148,8 +1157,8 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
         const BYTE alpha = i == 0 ? 80 : (i == 1 ? 150 : 226);
         FillRound(graphics, Color(alpha, 28, 30, 38),
                   F(tile.X + 14, tile.Y + 14, tile.Width - 28, 18), S(9));
-        if (active) OutlineRound(graphics, BrandYellow(), RectF(S(tile.X), S(tile.Y),
-                                                                S(tile.Width), S(tile.Height)),
+        if (active) OutlineRound(graphics, Accent(), RectF(S(tile.X), S(tile.Y),
+                                                           S(tile.Width), S(tile.Height)),
                                  S(12), 2.0f);
         DrawT(graphics, glassLabels[i], g_cc.fonts.caption,
               active ? Ink() : Steel(),
@@ -1198,10 +1207,10 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
     for (int i = 0; i < 6; ++i) {
         const RectF pill(left.X + 20 + i * (scaleW + scaleGap), left.Y + 268, scaleW, 34);
         const bool active = ConfiguredUiScalePercent() == presets[i].percent;
-        FillRound(graphics, active ? BrandYellow() : SurfaceSoft(),
+        FillRound(graphics, active ? Accent() : SurfaceSoft(),
                   RectF(S(pill.X), S(pill.Y), S(pill.Width), S(pill.Height)), S(10));
         DrawT(graphics, presets[i].label, g_cc.fonts.caption,
-              active ? Ink() : Steel(),
+              active ? Canvas() : Steel(),
               F(pill.X, pill.Y, pill.Width, pill.Height),
               StringAlignmentCenter, false);
         AddHot(HotScale, presets[i].percent, pill);
@@ -1253,9 +1262,7 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
         const REAL bottom = dockY + dockH - 12;
         const RectF tile(cx - size / 2, bottom - size, size, size);
         const Color tiles[] = {
-            Color(255, 66, 98, 255), Color(255, 255, 208, 47),
-            Color(255, 28, 28, 30), Color(255, 255, 138, 76),
-            Color(255, 76, 190, 150)};
+            Accent(), AccentCyan(), Ink(), AccentDeep(), Color(255, 12, 140, 170)};
         FillRound(graphics, tiles[i], RectF(S(tile.X), S(tile.Y), S(tile.Width),
                                             S(tile.Height)), S(size * 0.24f));
     }
@@ -1273,7 +1280,7 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
 // ---------------------------------------------------------------- 设备页
 Color DeviceStateColor(const mi::DeviceEntry& device) {
     if (device.present) {
-        return device.bluetooth ? Color(255, 46, 160, 67) : BrandBlue();
+        return device.bluetooth ? Color(255, 46, 160, 67) : Accent();
     }
     return device.paired ? Color(255, 196, 146, 30) : Stone();
 }
