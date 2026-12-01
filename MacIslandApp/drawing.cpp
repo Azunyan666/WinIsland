@@ -224,6 +224,14 @@ void DrawTextInkCentered(Graphics& graphics, const std::wstring& text, REAL size
     graphics.FillPath(&brush, &placed);
 }
 
+REAL BatteryStatusWidth(bool charging) {
+    constexpr REAL bodyW = 34.0f;
+    constexpr REAL nubW = 2.6f;
+    constexpr REAL boltGap = 3.0f;
+    constexpr REAL boltW = 8.0f;
+    return bodyW + 1.0f + nubW + (charging ? boltGap + boltW : 0.0f);
+}
+
 void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent,
                        bool charging, bool hasBattery) {
     const REAL bodyW = 34.0f;
@@ -233,7 +241,7 @@ void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent
     const REAL boltGap = 3.0f;
     const REAL boltW = 8.0f;
     const REAL boltH = 17.0f;
-    const REAL totalW = bodyW + 1.0f + nubW + (charging ? boltGap + boltW : 0.0f);
+    const REAL totalW = BatteryStatusWidth(charging);
     const REAL bodyX = right - totalW;
     const REAL bodyY = centerY - bodyH / 2.0f;
 

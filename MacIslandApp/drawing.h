@@ -42,6 +42,9 @@ void DrawBatteryStatus(Gdiplus::Graphics& graphics, Gdiplus::REAL right,
                        Gdiplus::REAL centerY, int percent, bool charging,
                        bool hasBattery);
 
+// 顶部栏电池整组的宽度（含充电闪电），用来在它左边排设备电量。
+Gdiplus::REAL BatteryStatusWidth(bool charging);
+
 void DrawMediaControl(Gdiplus::Graphics& graphics, Gdiplus::REAL centerX,
                       Gdiplus::REAL centerY, int kind, bool playing);
 

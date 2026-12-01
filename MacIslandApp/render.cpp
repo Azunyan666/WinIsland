@@ -46,8 +46,34 @@ void RenderMenuBarContent(Graphics& graphics, int width, int height) {
     const bool charging =
         (g_power.BatteryFlag & 8) != 0 || (!hasBattery && g_power.ACLineStatus == 1);
     // 电池图标按文字的光学中心对齐：汉字/数字的墨迹中心比排版盒中心略高
-    DrawBatteryStatus(graphics, rightEdge - tailWidth - 16.0f, 15.5f, percent, charging,
-                      hasBattery);
+    const REAL batteryRight = rightEdge - tailWidth - 16.0f;
+    DrawBatteryStatus(graphics, batteryRight, 15.5f, percent, charging, hasBattery);
+
+    // 设备电量：耳机 / 鼠标 / 键盘从电脑电量往左排，读不到电量或没连接的不占位。
+    // 窗口不够宽时整组隐藏，避免和左侧菜单文字挤在一起。
+    if (width >= 1280) {
+        struct MenuDeviceBattery {
+            int kind;  // 0 鼠标 / 1 键盘 / 2 耳机
+            const mi::DeviceEntry* device;
+        };
+        const MenuDeviceBattery devices[] = {
+            {1, &g_deviceKeyboard}, {0, &g_deviceMouse}, {2, &g_deviceHeadset}};
+        constexpr REAL iconSize = 14.0f;
+        constexpr REAL iconGap = 4.0f;
+        constexpr REAL chipGap = 14.0f;
+        REAL cursor = batteryRight - BatteryStatusWidth(charging) - chipGap;
+        for (const MenuDeviceBattery& item : devices) {
+            if (!item.device->present || item.device->battery < 0) continue;
+            const std::wstring text = std::to_wstring(item.device->battery) + L"%";
+            const REAL textWidth = MeasureTextWidth(graphics, text, ui::TextBody);
+            const REAL x = cursor - (iconSize + iconGap + textWidth);
+            DrawDeviceGlyph(graphics, item.kind, x + iconSize / 2.0f, 15.5f, iconSize,
+                            ui::TextSecondary());
+            DrawText(graphics, text, x + iconSize + iconGap, 1.0f, textWidth + 6.0f, 30.0f,
+                     ui::TextBody, ui::TextSecondary(), StringAlignmentNear);
+            cursor = x - chipGap;
+        }
+    }
 }
 
 // Dock 内容

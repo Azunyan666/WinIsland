@@ -1962,10 +1962,16 @@ void ResetDockDragState() {
     if (GetCapture() == g_dock) ReleaseCapture();
 }
 
-// 顶部栏内容没变（同一分钟、电池状态不变）时不重绘整屏
+// 顶部栏内容没变（同一分钟、电池与设备电量不变）时不重绘整屏
 void RefreshMenuBarStatus() {
-    const std::wstring status =
-        BatteryText() + L"|" + CurrentDate() + L"|" + CurrentTime();
+    // 设备电量也画在顶部栏右侧，数值变化时要跟着重绘
+    const auto deviceKey = [](const mi::DeviceEntry& device) {
+        return std::to_wstring(device.present ? 1 : 0) + L":" +
+               std::to_wstring(device.battery);
+    };
+    const std::wstring status = BatteryText() + L"|" + CurrentDate() + L"|" +
+                                CurrentTime() + L"|" + deviceKey(g_deviceMouse) +
+                                deviceKey(g_deviceKeyboard) + deviceKey(g_deviceHeadset);
     if (status == g_lastMenuBarStatus) return;
     g_lastMenuBarStatus = status;
     Render(g_menuBar, WindowKind::MenuBar);
