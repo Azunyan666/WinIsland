@@ -1,0 +1,19 @@
+[package]
+name = "batteryhub-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "C ABI shim around BatteryHub's device battery drivers for WinIsland"
+
+[lib]
+name = "batteryhub_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+batteryhub = { path = "../batteryhub" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

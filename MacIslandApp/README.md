@@ -149,7 +149,9 @@ Dock 左侧是应用区，长按图标约 0.35 秒后可拖动；在图标之间
 | `start_menu.cpp` / `start_menu.h` | 枚举开始菜单快捷方式与打包（商店 / MSIX）应用 |
 | `weather.cpp` / `weather.h` | 天气查询（WinHTTP + JSON） |
 | `media.cpp` / `media.h` | Windows 媒体会话轮询与播放控制 |
-| `devices.cpp` / `devices.h` | 鼠标 / 键盘 / 蓝牙耳机的状态与电量采集（Raw Input、MMDevice、WinRT 蓝牙、Compx 2.4G 私有 HID 协议） |
+| `devices.cpp` / `devices.h` | 鼠标 / 键盘 / 蓝牙耳机的状态与电量采集（Raw Input、MMDevice、WinRT 蓝牙、Compx 2.4G 私有 HID 协议；读不到时再问 BatteryHub） |
+| `third_party/batteryhub` | BatteryHub 的 Rust 源码（GPL-3.0），内置 150 多款外设的电量协议 |
+| `third_party/batteryhub-ffi` | 把 BatteryHub 包成 C 接口的 `batteryhub_ffi.dll`；程序运行时动态加载，DLL 缺失会自动退回上面的原生读取 |
 | `help.cpp` / `help.h` | 内置“使用说明”窗口：Markdown 解析、目录导航与 Miro 风格自绘排版 |
 | `control_center.cpp` / `control_center.h` | 控制中心：Dock / 外观 / 设备 / 关于四个页面、开始菜单异步枚举与即时缩放 |
 | `tray.cpp` / `tray.h` | 系统托盘图标、托盘菜单与 TaskbarCreated 恢复 |
@@ -170,7 +172,25 @@ cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /Fo"obj\\" /Fe:WinIs
 
 也可以直接运行目录下的 `build.bat`（脚本会自动调用 vcvars64 并把中间产物放到 `obj\`）。
 
+设备电量里的品牌私有协议来自 BatteryHub，需要用 Rust 先编译一次 `batteryhub_ffi.dll`：
+
+```bat
+third_party\build-batteryhub-ffi.bat
+```
+
+需要 [Rust](https://rustup.rs/)（stable，`x86_64-pc-windows-msvc`）和同一套 VS2022。脚本把 DLL 复制到 `WinIsland.exe` 旁边；`build.bat` 检测到 Rust 时也会自动编译。没装 Rust 也能编译 WinIsland，只是 BatteryHub 覆盖的那些设备读不到电量，其余功能不受影响。发布时把 `WinIsland.exe` 和 `batteryhub_ffi.dll` 放在一起即可。
+
+crates.io 下载慢时，可以在本机的 `third_party/.cargo/config.toml` 里把 `crates-io` 换成国内镜像；该文件不随仓库分发（已加入 `.gitignore`）。
+
 修改任意模块后，记得同步更新这份说明。
+
+## 许可证与第三方组件
+
+WinIsland 以 **GNU GPL-3.0-or-later** 发布，完整条文见仓库根目录的 `LICENSE`。
+
+- 外设电量协议来自 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)（GPL-3.0-or-later），源码在 `third_party/batteryhub`；它是 [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) 的 Rust 重写版。
+- `third_party/batteryhub-ffi` 是本项目为调用 BatteryHub 写的 C 接口层，同样以 GPL-3.0-or-later 发布。
+- `batteryhub_ffi.dll` 由上述 GPL 源码编译而来。分发 `WinIsland.exe` 和该 DLL 时请一并提供对应源码（本仓库即可）。
 
 ## 当前版本范围
 

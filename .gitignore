@@ -24,6 +24,14 @@ MacIslandApp/.tools/*.obj
 # 多文件编译的中间产物目录
 MacIslandApp/obj/
 
+# Rust / BatteryHub FFI 编译产物（DLL 由 third_party\build-batteryhub-ffi.bat 生成）
+MacIslandApp/third_party/batteryhub/target/
+MacIslandApp/third_party/batteryhub-ffi/target/
+MacIslandApp/batteryhub_ffi.dll
+
+# 本机 crates.io 镜像设置（各人网络环境不同，不随仓库分发）
+MacIslandApp/third_party/.cargo/
+
 # 验证截图临时目录
 MacIslandApp/.dsh-pilot/
 

@@ -12,6 +12,7 @@
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
@@ -874,6 +875,179 @@ bool EndpointMatches(const std::wstring& deviceName, const std::vector<ActiveRen
     return false;
 }
 
+// ---------------------------------------------------------------- BatteryHub
+
+// BatteryHub（third_party/batteryhub，GPL-3.0）自带 150 多款外设的电量协议，
+// 补上 WinIsland 自己读不到的品牌鼠标 / 键盘 / 耳机。它以 Rust cdylib 的形式
+// 放在 exe 旁边，运行时动态加载；DLL 不存在或 ABI 不符时自动退回原有读取方式。
+struct BatteryHubReading {
+    std::wstring name;
+    std::wstring kind;  // mouse / keyboard / headset / gamepad / phone / other
+    int percent = -1;
+    bool charging = false;
+    bool connected = false;
+    bool asleep = false;
+    bool full = false;
+    unsigned short vendorId = 0;   // 设备自身 VID
+    unsigned short hardwareVid = 0;  // 读取经过的接收器 / 线缆 / 蓝牙 HID 链路 VID
+    unsigned short hardwarePid = 0;
+};
+
+class BatteryHubBridge {
+public:
+    // 读一次全部设备。DLL 缺失、ABI 不符或 JSON 解析失败时返回空列表。
+    std::vector<BatteryHubReading> Poll() {
+        std::vector<BatteryHubReading> result;
+        if (!loaded_) Load();
+        if (!loaded_) return result;
+        char* json = poll_();
+        if (!json) return result;
+        result = Parse(json);
+        free_(json);
+        return result;
+    }
+
+private:
+    using AbiVersionFn = unsigned (*)();
+    using PollJsonFn = char* (*)();
+    using FreeStringFn = void (*)(char*);
+
+    static std::wstring ExecutableDirectory() {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring result(path, length);
+        const size_t slash = result.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) result.resize(slash + 1);
+        return result;
+    }
+
+    void Load() {
+        const std::wstring path = ExecutableDirectory() + L"batteryhub_ffi.dll";
+        HMODULE module = LoadLibraryW(path.c_str());
+        if (!module) return;
+        auto version = reinterpret_cast<AbiVersionFn>(
+            GetProcAddress(module, "batteryhub_abi_version"));
+        auto poll = reinterpret_cast<PollJsonFn>(
+            GetProcAddress(module, "batteryhub_poll_json"));
+        auto freeString = reinterpret_cast<FreeStringFn>(
+            GetProcAddress(module, "batteryhub_free_string"));
+        if (!version || !poll || !freeString || version() != 1) {
+            FreeLibrary(module);
+            return;
+        }
+        module_ = module;
+        poll_ = poll;
+        free_ = freeString;
+        loaded_ = true;
+    }
+
+    static std::wstring Utf8ToWide(const char* text) {
+        if (!text) return {};
+        const int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+        if (length <= 1) return {};
+        std::wstring result(static_cast<size_t>(length), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text, -1, result.data(), length);
+        result.resize(static_cast<size_t>(length - 1));
+        return result;
+    }
+
+    static std::wstring JsonString(const winrt::Windows::Data::Json::JsonObject& object,
+                                   const wchar_t* key) {
+        try {
+            const winrt::hstring value = object.GetNamedString(key);
+            return std::wstring(value.c_str(), value.size());
+        } catch (...) {
+            return {};
+        }
+    }
+
+    static int JsonNumber(const winrt::Windows::Data::Json::JsonObject& object,
+                          const wchar_t* key) {
+        try {
+            return static_cast<int>(object.GetNamedNumber(key));
+        } catch (...) {
+            return -1;
+        }
+    }
+
+    static unsigned short JsonU16(const winrt::Windows::Data::Json::JsonObject& object,
+                                  const wchar_t* key) {
+        const int value = JsonNumber(object, key);
+        return value > 0 && value <= 0xFFFF ? static_cast<unsigned short>(value) : 0;
+    }
+
+    static bool JsonBool(const winrt::Windows::Data::Json::JsonObject& object,
+                         const wchar_t* key) {
+        try {
+            return object.GetNamedBoolean(key);
+        } catch (...) {
+            return false;
+        }
+    }
+
+    static std::vector<BatteryHubReading> Parse(const char* json) {
+        std::vector<BatteryHubReading> result;
+        try {
+            const std::wstring text = Utf8ToWide(json);
+            if (text.empty()) return result;
+            const auto array = winrt::Windows::Data::Json::JsonArray::Parse(
+                winrt::hstring(text));
+            for (uint32_t i = 0; i < array.Size(); ++i) {
+                const auto item = array.GetObjectAt(i);
+                BatteryHubReading reading;
+                reading.name = JsonString(item, L"name");
+                reading.kind = JsonString(item, L"kind");
+                reading.percent = JsonNumber(item, L"percent");
+                reading.charging = JsonBool(item, L"charging");
+                reading.connected = JsonBool(item, L"connected");
+                reading.asleep = JsonBool(item, L"asleep");
+                reading.full = JsonBool(item, L"full");
+                reading.vendorId = JsonU16(item, L"vid");
+                reading.hardwareVid = JsonU16(item, L"hwVid");
+                reading.hardwarePid = JsonU16(item, L"hwPid");
+                if (reading.percent >= 0 && reading.connected && !reading.asleep &&
+                    !reading.name.empty()) {
+                    result.push_back(std::move(reading));
+                }
+            }
+        } catch (...) {
+            result.clear();
+        }
+        return result;
+    }
+
+    HMODULE module_ = nullptr;
+    PollJsonFn poll_ = nullptr;
+    FreeStringFn free_ = nullptr;
+    bool loaded_ = false;
+};
+
+// BatteryHub 一次全量扫描（逐个探测上百种私有协议）要几秒，放到独立线程里跑，
+// 采集线程只读取最近一次的结果，避免把鼠标 / 键盘 / 耳机的状态刷新拖住。
+std::mutex g_batteryHubMutex;
+std::vector<BatteryHubReading> g_batteryHubReadings;
+
+std::vector<BatteryHubReading> BatteryHubSnapshot() {
+    std::lock_guard<std::mutex> lock(g_batteryHubMutex);
+    return g_batteryHubReadings;
+}
+
+void StartBatteryHubWatcher(const std::atomic<bool>& shuttingDown) {
+    std::thread([&shuttingDown]() {
+        BatteryHubBridge bridge;
+        while (!shuttingDown) {
+            std::vector<BatteryHubReading> readings = bridge.Poll();
+            {
+                std::lock_guard<std::mutex> lock(g_batteryHubMutex);
+                g_batteryHubReadings = std::move(readings);
+            }
+            // 新结果可能补上采集线程刚才读不到的电量，让它下一轮做慢刷新。
+            g_refreshRequested.store(true);
+            for (int i = 0; i < 1200 && !shuttingDown; ++i) Sleep(100);
+        }
+    }).detach();
+}
+
 // ---------------------------------------------------------------- 采集器
 
 bool SameEntry(const DeviceEntry& a, const DeviceEntry& b) {
@@ -908,15 +1082,18 @@ public:
         if (!refreshBluetooth && RenderSetChanged(renders)) refreshBluetooth = true;
 
         // 蓝牙设备枚举较慢（无适配器时也可能等超时），只在慢轮询里做
-        if (refreshBluetooth) bluetooth_ = EnumerateBluetooth();
+        if (refreshBluetooth) {
+            bluetooth_ = EnumerateBluetooth();
+            batteryhub_ = BatteryHubSnapshot();
+        }
 
         if (haveMouse) {
-            FillInput(snapshot.mouse, mouse, mouseBattery_, mouseBatteryPath_,
-                      refreshBluetooth);
+            FillInput(snapshot.mouse, mouse, L"mouse", mouseBattery_, mouseCharging_,
+                      mouseBatteryPath_, refreshBluetooth);
         }
         if (haveKeyboard) {
-            FillInput(snapshot.keyboard, keyboard, keyboardBattery_, keyboardBatteryPath_,
-                      refreshBluetooth);
+            FillInput(snapshot.keyboard, keyboard, L"keyboard", keyboardBattery_,
+                      keyboardCharging_, keyboardBatteryPath_, refreshBluetooth);
         }
 
         // 已连接的蓝牙音频设备：优先取正在作为渲染端点使用的那个
@@ -1017,9 +1194,43 @@ private:
         if (refresh || headsetBatteryPath_ != name) {
             headsetBatteryPath_ = name;
             headsetBattery_ = -1;
+            headsetCharging_ = false;
             ResolveHeadsetBattery(entry, refresh);
+            if (headsetBattery_ < 0) {
+                if (const BatteryHubReading* hub = FindBatteryHub(L"headset", name)) {
+                    headsetBattery_ = hub->percent;
+                    headsetCharging_ = hub->charging;
+                }
+            }
         }
         entry.battery = headsetBattery_;
+        entry.charging = headsetCharging_;
+    }
+
+    // BatteryHub 报的设备名和 WinIsland 从 HID / 音频端点拿到的名字不完全一样
+    // （「Ace 60 Pro」对「MCHOSE Ace 60 Pro」），所以先按读取经过的接收器 / HID 链路
+    // 的 VID/PID 匹配，再退回双向包含的名字匹配。
+    const BatteryHubReading* FindBatteryHub(const wchar_t* kind, const std::wstring& name,
+                                            unsigned short vendorId = 0,
+                                            unsigned short productId = 0) const {
+        if (vendorId) {
+            for (const auto& reading : batteryhub_) {
+                if (reading.kind != kind) continue;
+                if ((reading.hardwareVid == vendorId && reading.hardwarePid == productId) ||
+                    (reading.hardwareVid == 0 && reading.vendorId == vendorId)) {
+                    return &reading;
+                }
+            }
+        }
+        if (name.size() < 2) return nullptr;
+        for (const auto& reading : batteryhub_) {
+            if (reading.kind != kind || reading.name.size() < 2) continue;
+            if (EqualsNoCase(reading.name, name) || ContainsNoCase(name, reading.name) ||
+                ContainsNoCase(reading.name, name)) {
+                return &reading;
+            }
+        }
+        return nullptr;
     }
 
     const BluetoothAep* MatchBluetooth(const HidDevice& device) const {
@@ -1043,8 +1254,9 @@ private:
         return nullptr;
     }
 
-    void FillInput(DeviceEntry& entry, const HidDevice& device, int& cachedBattery,
-                   std::wstring& cachedPath, bool refresh) {
+    void FillInput(DeviceEntry& entry, const HidDevice& device, const wchar_t* kind,
+                   int& cachedBattery, bool& cachedCharging, std::wstring& cachedPath,
+                   bool refresh) {
         entry.present = true;
         entry.connected = true;
         entry.bluetooth = device.bluetooth;
@@ -1054,10 +1266,22 @@ private:
         if (cachedPath != device.path) {
             cachedPath = device.path;
             cachedBattery = -1;
+            cachedCharging = false;
             refresh = true;
         }
-        if (refresh) cachedBattery = ResolveInputBattery(device);
+        if (refresh) {
+            cachedBattery = ResolveInputBattery(device);
+            cachedCharging = false;
+            if (cachedBattery < 0) {
+                if (const BatteryHubReading* hub = FindBatteryHub(
+                        kind, device.name, device.vendorId, device.productId)) {
+                    cachedBattery = hub->percent;
+                    cachedCharging = hub->charging;
+                }
+            }
+        }
         entry.battery = cachedBattery;
+        entry.charging = cachedCharging;
     }
 
     int ResolveInputBattery(const HidDevice& device) {
@@ -1105,10 +1329,14 @@ private:
     }
 
     std::vector<BluetoothAep> bluetooth_;
+    std::vector<BatteryHubReading> batteryhub_;
     std::vector<std::wstring> renderSignature_;
     int mouseBattery_ = -1;
     int keyboardBattery_ = -1;
     int headsetBattery_ = -1;
+    bool mouseCharging_ = false;
+    bool keyboardCharging_ = false;
+    bool headsetCharging_ = false;
     std::wstring mouseBatteryPath_;
     std::wstring keyboardBatteryPath_;
     std::wstring headsetBatteryPath_;
@@ -1131,6 +1359,7 @@ void RequestDeviceRefresh() {
 
 void StartDeviceWatcher(HWND owner, UINT message, std::atomic<bool>& busy,
                         const std::atomic<bool>& shuttingDown) {
+    StartBatteryHubWatcher(shuttingDown);
     std::thread([owner, message, &busy, &shuttingDown]() {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
