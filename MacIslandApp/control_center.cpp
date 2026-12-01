@@ -375,10 +375,7 @@ void DrawMaximize(Graphics& graphics, REAL cx, REAL cy, Color color, bool restor
 }
 
 void DrawBadge(Graphics& graphics, REAL x, REAL y, REAL size) {
-    FillRound(graphics, BrandYellow(), F(x, y, size, size), S(size * 0.28f));
-    FillRound(graphics, Ink(), F(x + size * 0.23f, y + size * 0.39f, size * 0.54f,
-                                size * 0.22f),
-              S(size * 0.11f));
+    DrawBrandIcon(graphics, x, y, size);
 }
 
 void AddHot(int id, int index, const RectF& r) {

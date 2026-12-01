@@ -135,20 +135,9 @@ HICON CreateBrandTrayIcon(int px) {
         graphics.SetSmoothingMode(SmoothingModeAntiAlias);
         graphics.Clear(Color(0, 0, 0, 0));
 
-        const REAL inset = px * 0.06f;
-        const REAL size = px - inset * 2.0f;
-        GraphicsPath badge;
-        AddRoundRect(badge, inset, inset, size, size, px * 0.28f);
-        SolidBrush yellow(miro::BrandYellow());
-        graphics.FillPath(&yellow, &badge);
-
-        const REAL capsuleW = px * 0.54f;
-        const REAL capsuleH = px * 0.22f;
-        GraphicsPath capsule;
-        AddRoundRect(capsule, (px - capsuleW) / 2.0f, (px - capsuleH) / 2.0f,
-                     capsuleW, capsuleH, capsuleH / 2.0f);
-        SolidBrush ink(miro::Ink());
-        graphics.FillPath(&ink, &capsule);
+        // 与 exe 图标、控制中心徽标同款：海蓝底 + 青紫山丘
+        const REAL inset = px * 0.052f;
+        DrawBrandIcon(graphics, inset, inset, px - inset * 2.0f);
     }
 
     HBITMAP mask = CreateBitmap(px, px, 1, 1, nullptr);

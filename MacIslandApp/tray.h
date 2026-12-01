@@ -10,5 +10,5 @@ bool InitTrayIcon(HINSTANCE instance);
 void ShutdownTrayIcon();
 void TrayReAdd();                  // explorer 重启（TaskbarCreated）后重新添加
 
-// 供窗口图标复用的品牌徽标（黄底圆角方块 + 黑色胶囊）
+// 供窗口图标复用的品牌徽标（海蓝底圆角方块 + 青紫山丘）
 HICON CreateBrandTrayIcon(int px);

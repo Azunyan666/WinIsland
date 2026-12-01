@@ -973,13 +973,11 @@ void DrawHeader(Graphics& graphics, int clientW) {
     const Fonts& fonts = g_help.fonts;
     const REAL headerH = ScalePx(76);
 
-    // 黄色小方块（Miro 字标的呼应），里面是一枚黑色胶囊，呼应灵动岛
+    // 与 exe / 托盘同款的品牌图标：海蓝底 + 青紫山丘
     const REAL badge = S(36);
     const REAL badgeX = S(24);
     const REAL badgeY = (headerH - badge) / 2;
-    FillRoundRect(graphics, BrandYellow(), badgeX, badgeY, badge, badge, S(11));
-    FillRoundRect(graphics, Ink(), badgeX + (badge - S(21)) / 2,
-                  badgeY + (badge - S(9)) / 2, S(21), S(9), S(4.5));
+    DrawBrandIcon(graphics, badgeX, badgeY, badge);
 
     DrawRun(graphics, L"使用说明", fonts.h3, Ink(), badgeX + badge + S(14),
             headerH / 2 - S(23));

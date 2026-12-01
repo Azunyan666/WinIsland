@@ -120,19 +120,11 @@ void RenderDockContent(Graphics& graphics, int width, int height) {
         graphics.DrawPath(&selectedEdge, &selected);
     }
 
-    // WinIsland 入口：与 exe / 托盘 / 控制中心同款品牌图形（黄底 + 黑胶囊）
+    // WinIsland 入口：与 exe / 托盘 / 控制中心同款的品牌图标
     const REAL brandCenter = DockSpecialCenter(count, DockSpecial::WinIsland);
     const REAL brandX = brandCenter - 23.0f;
     const REAL brandY = iconY - 1.0f;
-    GraphicsPath brand;
-    AddRoundRect(brand, brandX, brandY, 46.0f, 46.0f, 13.0f);
-    SolidBrush brandFill(Color(255, 255, 208, 47));
-    graphics.FillPath(&brandFill, &brand);
-    GraphicsPath brandCapsule;
-    AddRoundRect(brandCapsule, brandX + 46.0f * 0.23f, brandY + 46.0f * 0.39f,
-                 46.0f * 0.54f, 46.0f * 0.22f, 46.0f * 0.11f);
-    SolidBrush capsuleFill(Color(255, 28, 28, 30));
-    graphics.FillPath(&capsuleFill, &brandCapsule);
+    DrawBrandIcon(graphics, brandX, brandY, 46.0f);
     if (g_dockHoverX >= DockLeftSectionWidth(count) &&
         DockSpecialAtX(count, g_dockHoverX) == DockSpecial::WinIsland) {
         Pen selectedEdge(Color(84, 255, 255, 255), 1.0f);

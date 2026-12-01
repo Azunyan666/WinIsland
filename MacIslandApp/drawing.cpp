@@ -64,6 +64,18 @@ struct TextStyleCache {
 
 TextStyleCache g_textCache;
 
+// 山丘轮廓：两段贝塞尔从山脚升到峰顶再落回山脚，底部封口。
+void AddHillPath(GraphicsPath& path, REAL left, REAL right, REAL baseY, REAL peakX,
+                 REAL peakY) {
+    const REAL width = right - left;
+    path.AddBezier(PointF(left, baseY), PointF(left + width * 0.20f, baseY),
+                   PointF(peakX - width * 0.22f, peakY), PointF(peakX, peakY));
+    path.AddBezier(PointF(peakX, peakY), PointF(peakX + width * 0.22f, peakY),
+                   PointF(right - width * 0.20f, baseY), PointF(right, baseY));
+    path.AddLine(PointF(right, baseY), PointF(left, baseY));
+    path.CloseFigure();
+}
+
 }  // namespace
 
 void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, REAL radius) {
@@ -73,6 +85,86 @@ void AddRoundRect(GraphicsPath& path, REAL x, REAL y, REAL width, REAL height, R
     path.AddArc(x + width - d, y + height - d, d, d, 0.0f, 90.0f);
     path.AddArc(x, y + height - d, d, d, 90.0f, 90.0f);
     path.CloseFigure();
+}
+
+// 海蓝渐变圆角方块 + 青蓝前山、紫蓝后山与黄色落日（与 exe 图标同款）。
+// 托盘、控制中心标题栏、使用说明和 Dock 入口都调用它，避免各处画得不一样。
+void DrawBrandIcon(Graphics& graphics, REAL x, REAL y, REAL size) {
+    if (size <= 0.5f) return;
+    const GraphicsState state = graphics.Save();
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+
+    GraphicsPath tile;
+    AddRoundRect(tile, x, y, size, size, size * 0.225f);
+    LinearGradientBrush background(RectF(x, y, size, size), Color(255, 61, 123, 255),
+                                   Color(255, 15, 187, 216), LinearGradientModeVertical);
+    background.SetGammaCorrection(TRUE);
+    graphics.FillPath(&background, &tile);
+
+    graphics.SetClip(&tile);
+    LinearGradientBrush gloss(RectF(x, y, size, size * 0.55f), Color(40, 255, 255, 255),
+                              Color(0, 255, 255, 255), LinearGradientModeVertical);
+    graphics.FillRectangle(&gloss, RectF(x, y, size, size * 0.55f));
+    LinearGradientBrush shade(RectF(x, y + size * 0.62f, size, size * 0.38f),
+                              Color(0, 0, 0, 0), Color(30, 0, 0, 0),
+                              LinearGradientModeVertical);
+    graphics.FillRectangle(&shade, RectF(x, y + size * 0.62f, size, size * 0.38f));
+    graphics.ResetClip();
+
+    Pen edge(Color(26, 255, 255, 255), std::max(1.0f, size * 0.006f));
+    graphics.DrawPath(&edge, &tile);
+
+    const REAL cx = x + size * 0.5f;
+    const REAL cy = y + size * 0.5f;
+
+    // 落日：小尺寸下光晕会糊成一圈，只在 24px 以上铺一层柔光
+    const REAL sunD = size * 0.085f;
+    const REAL sunX = cx + size * 0.19f;
+    const REAL sunY = cy - size * 0.16f;
+    if (size >= 24.0f) {
+        const REAL haloD = sunD * 1.9f;
+        SolidBrush halo(Color(40, 255, 208, 47));
+        graphics.FillEllipse(&halo, sunX - haloD / 2.0f, sunY - haloD / 2.0f, haloD, haloD);
+    }
+    SolidBrush sun(Color(255, 255, 208, 47));
+    graphics.FillEllipse(&sun, sunX - sunD / 2.0f, sunY - sunD / 2.0f, sunD, sunD);
+
+    const REAL ground = cy + size * 0.10f;
+
+    GraphicsPath back;
+    AddHillPath(back, cx - size * 0.0244f, cx + size * 0.3294f, ground,
+                cx + size * 0.1586f, ground - size * 0.1159f);
+    LinearGradientBrush backFill(RectF(cx - size * 0.0244f, ground - size * 0.1159f,
+                                       size * 0.3904f, size * 0.1159f),
+                                 Color(255, 106, 76, 255), Color(255, 58, 43, 184),
+                                 LinearGradientModeVertical);
+    backFill.SetGammaCorrection(TRUE);
+    graphics.FillPath(&backFill, &back);
+
+    GraphicsPath front;
+    AddHillPath(front, cx - size * 0.3294f, cx + size * 0.061f, ground,
+                cx - size * 0.1342f, ground - size * 0.2318f);
+    LinearGradientBrush frontFill(RectF(cx - size * 0.3294f, ground - size * 0.2318f,
+                                        size * 0.3904f, size * 0.2318f),
+                                  Color(255, 0, 196, 255), Color(255, 42, 107, 255),
+                                  LinearGradientModeVertical);
+    frontFill.SetGammaCorrection(TRUE);
+    graphics.FillPath(&frontFill, &front);
+
+    Pen water(Color(110, 255, 255, 255), std::max(1.0f, size * 0.011f));
+    water.SetStartCap(LineCapRound);
+    water.SetEndCap(LineCapRound);
+    graphics.DrawLine(&water, cx - size * 0.355f, ground + size * 0.065f,
+                      cx + size * 0.355f, ground + size * 0.065f);
+
+    Pen ripples(Color(60, 255, 255, 255), std::max(1.0f, size * 0.008f));
+    ripples.SetStartCap(LineCapRound);
+    ripples.SetEndCap(LineCapRound);
+    graphics.DrawLine(&ripples, cx - size * 0.235f, ground + size * 0.105f,
+                      cx + size * 0.235f, ground + size * 0.105f);
+
+    graphics.Restore(state);
 }
 
 void DrawText(Graphics& graphics, const std::wstring& text, REAL x, REAL y, REAL width,

@@ -27,6 +27,11 @@ void DrawText(Gdiplus::Graphics& graphics, const std::wstring& text,
 void DrawWindowsLogo(Gdiplus::Graphics& graphics, Gdiplus::REAL x, Gdiplus::REAL y,
                      Gdiplus::REAL size, Gdiplus::Color color);
 
+// 品牌图标：海蓝渐变圆角方块 + 青紫山丘与落日（与 exe 图标同款）。
+// 托盘、控制中心标题栏、使用说明和 Dock 入口都调用它，避免各处画得不一样。
+void DrawBrandIcon(Gdiplus::Graphics& graphics, Gdiplus::REAL x, Gdiplus::REAL y,
+                   Gdiplus::REAL size);
+
 // 用现有字体缓存测量单行文本宽度（顶部栏排右侧状态用）
 Gdiplus::REAL MeasureTextWidth(Gdiplus::Graphics& graphics, const std::wstring& text,
                                Gdiplus::REAL size, bool bold = false);
