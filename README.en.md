@@ -4,7 +4,7 @@
 
 English | [简体中文](README.md)
 
-WinIsland is drawn directly with Win32 + GDI+. It does not need Rainmeter, Electron, a browser runtime or an assets package: the main executable is about 800 KB and lives in the system tray. The menu bar, island and Dock use the normal desktop window layer, so they never cover other apps.
+WinIsland is drawn directly with Win32 + GDI+. It does not need Rainmeter, Electron, a browser runtime or an assets package: the main executable is about 800 KB, it lives in the system tray, and it uses **about 15 MB of memory at idle** (Task Manager's Memory column). The menu bar, island and Dock use the normal desktop window layer, so they never cover other apps.
 
 ![WinIsland Dock](docs/dock.png)
 
@@ -52,6 +52,7 @@ BatteryHub is built as a separate `batteryhub_ffi.dll` and refreshed in the back
 ## Requirements
 
 - Windows 10 / Windows 11, x64;
+- about 15 MB of memory at idle;
 - No Rainmeter, Electron or browser runtime.
 
 ## Download and install

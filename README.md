@@ -4,7 +4,7 @@
 
 [English](README.en.md) | 简体中文
 
-WinIsland 用 Win32 + GDI+ 直接绘制，不依赖 Rainmeter、Electron、浏览器运行时或资源包；主程序约 800 KB，常驻系统托盘。顶部栏、灵动岛和 Dock 都使用桌面窗口层级，不会挡住其他应用。
+WinIsland 用 Win32 + GDI+ 直接绘制，不依赖 Rainmeter、Electron、浏览器运行时或资源包；主程序约 800 KB，常驻系统托盘，**空闲时内存占用约 15 MB**（任务管理器口径）。顶部栏、灵动岛和 Dock 都使用桌面窗口层级，不会挡住其他应用。
 
 ![WinIsland Dock](docs/dock.png)
 
@@ -52,6 +52,7 @@ BatteryHub 编译成独立的 `batteryhub_ffi.dll`，每 2 分钟在后台刷新
 ## 系统要求
 
 - Windows 10 / Windows 11，x64；
+- 空闲时内存占用约 15 MB，常驻托盘几乎无感；
 - 不需要 Rainmeter、Electron 或浏览器运行时。
 
 ## 下载与安装
