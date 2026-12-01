@@ -46,7 +46,23 @@ jobs:
 
       - name: Build WinIsland and batteryhub_ffi.dll
         shell: cmd
-        run: MacIslandApp\build.bat
+        run: |
+          git config --get core.autocrlf > build.log 2>&1
+          git ls-files --eol MacIslandApp/build.bat >> build.log 2>&1
+          call MacIslandApp\build.bat >> build.log 2>&1
+          set "CODE=%ERRORLEVEL%"
+          type build.log
+          exit /b %CODE%
+
+      - name: Show build log on failure
+        if: failure()
+        shell: powershell
+        run: |
+          if (Test-Path build.log) {
+            $text = (Get-Content build.log -Tail 40) -join "`n"
+            $text = $text.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Output "::error::$text"
+          }
 
       - name: Install NSIS
         shell: powershell

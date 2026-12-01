@@ -1,0 +1,5 @@
+# Windows batch files and the NSIS script must keep CRLF even when the
+# repository is checked out with autocrlf disabled (e.g. on CI runners).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.nsi text eol=crlf
