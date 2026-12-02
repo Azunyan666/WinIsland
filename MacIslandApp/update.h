@@ -15,7 +15,10 @@ struct UpdateCheck {
     bool newer = false;    // 最新版比当前版本新
     std::wstring latest;   // 最新版本号，例如 "1.0.2"
     std::wstring url;      // 发布页地址，可直接用浏览器打开
-    std::wstring setupUrl; // 安装包直链；为空时退回打开发布页
+    // 安装包下载地址。优先走 api.github.com 的资源接口（国内网络下
+    // github.com 的下载页经常连不上）；失败再试 setupFallbackUrl。
+    std::wstring setupUrl;
+    std::wstring setupFallbackUrl;
     std::wstring error;    // 失败原因，可直接显示给用户
 };
 

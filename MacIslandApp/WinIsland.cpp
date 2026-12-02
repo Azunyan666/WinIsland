@@ -2391,7 +2391,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             reinterpret_cast<mi::UpdateCheck*>(lParam));
         // 自动检查的结果同步给控制中心：关于页开着时直接显示状态
         ControlCenterOnUpdateChecked(check->ok, check->newer, check->latest,
-                                     check->url, check->setupUrl);
+                                     check->url, check->setupUrl,
+                                     check->setupFallbackUrl);
         if (check->ok && check->newer && check->latest != g_updateNotifiedVersion) {
             TrayShowNotification(
                 L"WinIsland 有新版本",

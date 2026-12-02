@@ -85,27 +85,55 @@ std::wstring JsonString(const std::wstring& json, const std::wstring& key) {
     return DecodeJsonString(json.substr(position + 1, end - position - 1));
 }
 
-// 取匹配前缀/后缀的第一个资源直链（安装包）。
-std::wstring FindAssetUrl(const std::wstring& json, const std::wstring& prefix,
-                          const std::wstring& suffix) {
+struct AssetLink {
+    std::wstring url;  // github.com 下载直链（浏览器用）
+    std::wstring id;   // 资源 id，可用 api.github.com 的资源接口下载
+};
+
+// 取匹配前缀/后缀的第一个资源（安装包）。
+AssetLink FindAsset(const std::wstring& json, const std::wstring& prefix,
+                    const std::wstring& suffix) {
+    AssetLink link;
     const std::wstring token = L"\"browser_download_url\":\"";
     size_t position = 0;
     while ((position = json.find(token, position)) != std::wstring::npos) {
-        position += token.size();
-        const size_t end = json.find(L'"', position);
-        if (end == std::wstring::npos) return L"";
-        const std::wstring url = json.substr(position, end - position);
+        const size_t urlStart = position + token.size();
+        const size_t end = json.find(L'"', urlStart);
+        if (end == std::wstring::npos) return link;
+        const std::wstring url = json.substr(urlStart, end - urlStart);
         const size_t slash = url.find_last_of(L'/');
         const std::wstring name =
             slash == std::wstring::npos ? url : url.substr(slash + 1);
         if (name.size() >= prefix.size() + suffix.size() &&
             name.compare(0, prefix.size(), prefix) == 0 &&
             name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            return url;
+            link.url = url;
+            // 资源对象的字段顺序是 url / id / node_id / name / ... / 直链，
+            // 从文件名往前找最近的 "id" 就是资源 id（uploader 的 id 在
+            // name 之后，不会被误取）。
+            const std::wstring nameToken = L"\"name\":\"" + name + L"\"";
+            const size_t namePosition = json.rfind(nameToken, position);
+            if (namePosition != std::wstring::npos) {
+                const std::wstring idToken = L"\"id\":";
+                const size_t idPosition = json.rfind(idToken, namePosition);
+                if (idPosition != std::wstring::npos) {
+                    size_t cursor = idPosition + idToken.size();
+                    while (cursor < json.size() &&
+                           (json[cursor] == L' ' || json[cursor] == L'\t')) {
+                        ++cursor;
+                    }
+                    while (cursor < json.size() && json[cursor] >= L'0' &&
+                           json[cursor] <= L'9') {
+                        link.id.push_back(json[cursor]);
+                        ++cursor;
+                    }
+                }
+            }
+            return link;
         }
         position = end;
     }
-    return L"";
+    return link;
 }
 
 // 读一段数字，跳过前面的非数字字符（"v"、"." 或后缀）。
@@ -174,7 +202,15 @@ UpdateCheck CheckLatestRelease() {
     }
     std::wstring tag = JsonString(json, L"tag_name");
     check.url = JsonString(json, L"html_url");
-    check.setupUrl = FindAssetUrl(json, L"WinIsland-Setup-", L".exe");
+    const AssetLink setup = FindAsset(json, L"WinIsland-Setup-", L".exe");
+    check.setupFallbackUrl = setup.url;
+    if (!setup.id.empty()) {
+        check.setupUrl =
+            L"https://api.github.com/repos/Azunyan666/WinIsland/releases/assets/" +
+            setup.id;
+    } else {
+        check.setupUrl = setup.url;
+    }
     if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V')) tag.erase(tag.begin());
     if (tag.empty()) {
         check.error = L"没有取到版本信息，请稍后重试";

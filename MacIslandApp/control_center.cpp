@@ -199,6 +199,7 @@ struct State {
     std::wstring updateLatest;
     std::wstring updateUrl;
     std::wstring updateSetupUrl;
+    std::wstring updateSetupFallbackUrl;
     std::wstring updateSetupPath;
 
     std::wstring startupError;
@@ -538,8 +539,9 @@ void BeginUpdateDownload() {
     const HWND window = g_cc.window;
     auto alive = g_aliveToken;
     const std::wstring url = g_cc.updateSetupUrl;
+    const std::wstring fallback = g_cc.updateSetupFallbackUrl;
     const std::wstring latest = g_cc.updateLatest;
-    std::thread([window, alive, url, latest]() {
+    std::thread([window, alive, url, fallback, latest]() {
         wchar_t temp[MAX_PATH]{};
         const DWORD length = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
         std::wstring path =
@@ -547,18 +549,26 @@ void BeginUpdateDownload() {
         path += L"WinIsland-Setup-" + latest + L".exe";
 
         int lastPercent = -1;
-        const bool ok = mi::DownloadFile(
-            url, path, L"WinIsland/1.0",
-            [&](unsigned long long received, unsigned long long total) {
-                if (total == 0) return;
-                const int percent =
-                    static_cast<int>(received * 100 / total);
-                if (percent == lastPercent) return;
-                lastPercent = percent;
-                if (alive && alive->load()) {
-                    PostMessageW(window, kCCUpdateProgress, 0, percent);
-                }
-            });
+        const auto onProgress = [&](unsigned long long received,
+                                    unsigned long long total) {
+            if (total == 0) return;
+            const int percent = static_cast<int>(received * 100 / total);
+            if (percent == lastPercent) return;
+            lastPercent = percent;
+            if (alive && alive->load()) {
+                PostMessageW(window, kCCUpdateProgress, 0, percent);
+            }
+        };
+        // 优先走 api.github.com 的资源接口：部分网络能连 API，
+        // 却连不上 github.com 的下载页。失败再退回浏览器直链。
+        bool ok = mi::DownloadFile(url, path, L"WinIsland/1.0",
+                                   L"Accept: application/octet-stream\r\n",
+                                   onProgress);
+        if (!ok && !fallback.empty() && fallback != url) {
+            lastPercent = -1;
+            ok = mi::DownloadFile(fallback, path, L"WinIsland/1.0", L"",
+                                  onProgress);
+        }
 
         auto* outcome = new DownloadOutcome();
         outcome->ok = ok;
@@ -2325,6 +2335,7 @@ LRESULT CALLBACK ControlCenterProc(HWND window, UINT message, WPARAM wParam, LPA
             g_cc.updateLatest = check->latest;
             g_cc.updateUrl = check->url;
             g_cc.updateSetupUrl = check->setupUrl;
+            g_cc.updateSetupFallbackUrl = check->setupFallbackUrl;
             g_cc.updateState = check->newer ? 3 : 2;
             ShowToast(check->newer ? L"发现新版本 v" + check->latest
                                    : L"已是最新版本");
@@ -2736,7 +2747,8 @@ void ControlCenterOnUiScaleChanged() {
 
 void ControlCenterOnUpdateChecked(bool ok, bool newer, const std::wstring& latest,
                                   const std::wstring& url,
-                                  const std::wstring& setupUrl) {
+                                  const std::wstring& setupUrl,
+                                  const std::wstring& setupFallbackUrl) {
     // 用户刚点了「检查更新」或正在下载/已拿到安装包，就保留当前状态
     if (g_cc.updateState == 1 || g_cc.updateState == 5 ||
         g_cc.updateState == 6) {
@@ -2745,6 +2757,7 @@ void ControlCenterOnUpdateChecked(bool ok, bool newer, const std::wstring& lates
     g_cc.updateLatest = ok ? latest : L"";
     g_cc.updateUrl = ok ? url : L"";
     g_cc.updateSetupUrl = ok ? setupUrl : L"";
+    g_cc.updateSetupFallbackUrl = ok ? setupFallbackUrl : L"";
     // 自动检查失败时保持「点击检查」，不把错误状态常驻在关于页上
     g_cc.updateState = ok ? (newer ? 3 : 2) : 0;
     if (IsControlCenterOpen()) InvalidateRect(g_cc.window, nullptr, FALSE);

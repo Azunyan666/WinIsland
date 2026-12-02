@@ -97,7 +97,7 @@ namespace {
 constexpr int kMaxRedirects = 5;
 
 bool DownloadOnce(const std::wstring& url, const std::wstring& path,
-                  const std::wstring& userAgent,
+                  const std::wstring& userAgent, const std::wstring& extraHeaders,
                   const std::function<void(unsigned long long, unsigned long long)>&
                       progress,
                   int redirectsLeft) {
@@ -141,7 +141,12 @@ bool DownloadOnce(const std::wstring& url, const std::wstring& path,
         DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
                          sizeof(policy));
-        if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+        const wchar_t* headers =
+            extraHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS
+                                 : extraHeaders.c_str();
+        const DWORD headersLength =
+            extraHeaders.empty() ? 0 : static_cast<DWORD>(-1);
+        if (WinHttpSendRequest(request, headers, headersLength,
                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(request, nullptr)) {
             DWORD statusCode = 0;
@@ -161,8 +166,8 @@ bool DownloadOnce(const std::wstring& url, const std::wstring& path,
                     location[0] != L'\0') {
                     const std::wstring target = location;
                     cleanup();
-                    return DownloadOnce(target, path, userAgent, progress,
-                                        redirectsLeft - 1);
+                    return DownloadOnce(target, path, userAgent, extraHeaders,
+                                        progress, redirectsLeft - 1);
                 }
             }
 
@@ -222,10 +227,11 @@ bool DownloadOnce(const std::wstring& url, const std::wstring& path,
 }  // namespace
 
 bool DownloadFile(const std::wstring& url, const std::wstring& path,
-                  const std::wstring& userAgent,
+                  const std::wstring& userAgent, const std::wstring& extraHeaders,
                   const std::function<void(unsigned long long, unsigned long long)>&
                       progress) {
-    return DownloadOnce(url, path, userAgent, progress, kMaxRedirects);
+    return DownloadOnce(url, path, userAgent, extraHeaders, progress,
+                        kMaxRedirects);
 }
 
 }  // namespace mi
