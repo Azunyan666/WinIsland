@@ -45,6 +45,7 @@ struct BackgroundInfo {
     wuxm::Brush original{nullptr};
     int64_t token = 0;
     bool applying = false;
+    bool border = false;  // true = 顶部 1px 描边（BackgroundStroke），不是底色
 };
 
 std::unordered_map<InstanceHandle, BackgroundInfo> g_backgrounds;
@@ -85,33 +86,47 @@ void ApplyTo(BackgroundInfo& info) {
     const int effect = g_effect.load();
     info.applying = true;
     try {
-        switch (effect) {
-        case kTaskbarEffectClear: {
-            wuxm::SolidColorBrush brush;
-            brush.Color({0, 0, 0, 0});
-            info.control.Fill(brush);
-            break;
-        }
-        case kTaskbarEffectBlur: {
-            auto compositor = wuxh::ElementCompositionPreview::GetElementVisual(
-                                  info.control)
-                                  .Compositor();
-            info.control.Fill(
-                winrt::make<XamlBlurBrush>(std::move(compositor), 3.0f,
-                                           TintFloat(0x38)));
-            break;
-        }
-        case kTaskbarEffectAcrylic: {
-            wuxm::AcrylicBrush brush;
-            brush.BackgroundSource(wuxm::AcrylicBackgroundSource::Backdrop);
-            brush.TintColor(TintColor(0xFF));
-            brush.TintOpacity(0.55);
-            info.control.Fill(brush);
-            break;
-        }
-        default:
+        if (effect == kTaskbarEffectSystem) {
             if (info.original) info.control.Fill(info.original);
-            break;
+        } else if (info.border) {
+            // 背景透明后，任务栏顶部那条 1px 描边会显得很扎眼；非系统模式下
+            // 隐藏它，和 TranslucentTB 的 ShowLine=false 行为一致。
+            wuxm::SolidColorBrush clear;
+            clear.Color({0, 0, 0, 0});
+            info.control.Fill(clear);
+        } else {
+            switch (effect) {
+            case kTaskbarEffectClear: {
+                wuxm::SolidColorBrush brush;
+                brush.Color({0, 0, 0, 0});
+                info.control.Fill(brush);
+                break;
+            }
+            case kTaskbarEffectBlur: {
+                auto compositor =
+                    wuxh::ElementCompositionPreview::GetElementVisual(info.control)
+                        .Compositor();
+                info.control.Fill(
+                    winrt::make<XamlBlurBrush>(std::move(compositor), 3.0f,
+                                               TintFloat(0x38)));
+                break;
+            }
+            case kTaskbarEffectAcrylic: {
+                // 系统 XAML 的 AcrylicBrush 在部分环境（关闭「动画效果」的
+                // Windows 11、或较新的任务栏实现）会退回默认的透明
+                // FallbackColor，结果和「透明」一模一样。这里直接用合成器
+                // 自绘磨砂玻璃：比模糊档更强的高斯模糊 + 更重的主题色调，
+                // 不依赖系统亚克力，任何环境下都能显示。
+                auto compositor =
+                    wuxh::ElementCompositionPreview::GetElementVisual(info.control)
+                        .Compositor();
+                info.control.Fill(winrt::make<XamlBlurBrush>(
+                    std::move(compositor), 12.0f, TintFloat(0x88), 0.04f));
+                break;
+            }
+            default:
+                break;
+            }
         }
     } catch (...) {
         // 单个任务栏失败不影响其它显示器，也不把异常抛回资源管理器。
@@ -144,12 +159,13 @@ void CaptureXamlQueue() {
     if (queue) g_xamlQueue = std::move(queue);
 }
 
-void RegisterBackground(InstanceHandle handle, wuxs::Rectangle rect) {
+void RegisterBackground(InstanceHandle handle, wuxs::Rectangle rect, bool border) {
     if (!rect) return;
     auto [it, inserted] = g_backgrounds.try_emplace(handle);
     BackgroundInfo& info = it->second;
     info.control = rect;
-    info.original = rect.Fill();
+    info.border = border;
+    if (!info.original) info.original = rect.Fill();
     if (inserted) {
         info.token = rect.RegisterPropertyChangedCallback(
             wuxs::Shape::FillProperty(),
@@ -216,7 +232,9 @@ struct VisualTreeWatcher
         if (type != winrt::name_of<wuxs::Rectangle>()) return S_OK;
 
         const std::wstring_view name(element.Name ? element.Name : L"");
-        if (name != L"BackgroundFill") return S_OK;
+        const bool fill = name == L"BackgroundFill";
+        const bool stroke = name == L"BackgroundStroke";
+        if (!fill && !stroke) return S_OK;
 
         if (!relation.Parent) return S_OK;
         wux::FrameworkElement parent{nullptr};
@@ -229,7 +247,7 @@ struct VisualTreeWatcher
 
         try {
             RegisterBackground(element.Handle,
-                               FromHandle<wuxs::Rectangle>(element.Handle));
+                               FromHandle<wuxs::Rectangle>(element.Handle), stroke);
         } catch (...) {
         }
         return S_OK;

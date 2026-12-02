@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <string>
 #include <thread>
 
@@ -37,9 +38,27 @@ HWND FindHostWorker() {
     return FindWindowExW(HWND_MESSAGE, nullptr, kTaskbarHostClass, nullptr);
 }
 
-// 注入用的 DLL 先从程序目录复制到 %TEMP% 的固定路径再加载：explorer.exe 会长期
-// 映射它，直接从安装目录加载会让覆盖安装无法替换文件。固定路径保证同一个
-// Explorer 会话里只有一个宿主模块，重复注入时复用同一份而不是再次加载。
+// 宿主每次构建都换一个临时文件名（大小 + 修改时间作版本号）。旧版本可能还
+// 被 explorer.exe 映射着，覆盖会失败；换名后新版本总能落盘，等资源管理器
+// 重启后由新进程加载，避免升级后仍沿用旧宿主。
+std::wstring HostDllTag(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+        return L"0";
+    }
+    ULARGE_INTEGER size;
+    size.LowPart = data.nFileSizeLow;
+    size.HighPart = data.nFileSizeHigh;
+    ULARGE_INTEGER modified;
+    modified.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    modified.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    wchar_t tag[64]{};
+    swprintf_s(tag, L"%llx-%llx", size.QuadPart, modified.QuadPart);
+    return tag;
+}
+
+// 注入用的 DLL 先从程序目录复制到 %TEMP% 再加载：explorer.exe 会长期映射它，
+// 直接从安装目录加载会让覆盖安装无法替换文件。
 bool EnsureHostDll() {
     if (g_hostDll) return true;
 
@@ -57,11 +76,14 @@ bool EnsureHostDll() {
     std::wstring folder(tempPath, tempLength);
     folder += L"WinIslandTaskbarHost";
     CreateDirectoryW(folder.c_str(), nullptr);  // 已存在时返回失败，忽略即可。
-    const std::wstring target = folder + L"\\WinIslandTaskbarHost.dll";
+    const std::wstring target =
+        folder + L"\\WinIslandTaskbarHost-" + HostDllTag(source) + L".dll";
 
-    // 复制失败通常说明 explorer.exe 正映射着旧副本（本进程刚被升级），此时仍然
-    // 加载同一路径，让注入沿用已存在的模块，而不是制造第二个宿主。
-    CopyFileW(source.c_str(), target.c_str(), FALSE);
+    // 同一构建的副本可能已经在用（被 explorer.exe 映射），此时直接复用，
+    // 不尝试覆盖；新构建的文件名不同，不会撞上正在使用的旧文件。
+    if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CopyFileW(source.c_str(), target.c_str(), FALSE);
+    }
 
     g_hostDll = LoadLibraryExW(
         target.c_str(), nullptr,
