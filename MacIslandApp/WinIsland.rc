@@ -3,12 +3,14 @@
 // 托盘与控制中心在运行时绘制同款图标，避免不同 DPI 下发虚。
 
 #include "resource.h"
+// build.bat 按发布版本写入；本地直接构建时使用默认 1.0.0。
+#include "obj\\version.h"
 
 IDI_APPICON ICON "WinIsland.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION WINSLAND_VERSION_MAJOR,WINSLAND_VERSION_MINOR,WINSLAND_VERSION_PATCH,0
+PRODUCTVERSION WINSLAND_VERSION_MAJOR,WINSLAND_VERSION_MINOR,WINSLAND_VERSION_PATCH,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -21,11 +23,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "WinIsland"
             VALUE "FileDescription", "WinIsland desktop widget"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", WINSLAND_VERSION_STRING
             VALUE "InternalName", "WinIsland"
             VALUE "OriginalFilename", "WinIsland.exe"
             VALUE "ProductName", "WinIsland"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", WINSLAND_VERSION_STRING
         END
     END
     BLOCK "VarFileInfo"

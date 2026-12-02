@@ -83,6 +83,7 @@ std::wstring BuildSettingsText(const cfg::Settings& settings) {
     text += L"AutoLocation=" + std::to_wstring(settings.autoLocation ? 1 : 0) + L"\r\n";
     text += L"[Taskbar]\r\nEffect=" + std::to_wstring(settings.taskbarEffect) + L"\r\n";
     text += L"AutoHide=" + std::to_wstring(settings.taskbarAutoHide ? 1 : 0) + L"\r\n";
+    text += L"[Update]\r\nNotifiedVersion=" + settings.updateNotifiedVersion + L"\r\n";
     return text;
 }
 
@@ -138,6 +139,10 @@ Settings LoadSettings() {
         GetPrivateProfileIntW(L"Taskbar", L"Effect", 0, path.c_str()), 0, 3);
     settings.taskbarAutoHide = GetPrivateProfileIntW(
         L"Taskbar", L"AutoHide", 0, path.c_str()) != 0;
+    wchar_t notified[64]{};
+    GetPrivateProfileStringW(L"Update", L"NotifiedVersion", L"", notified,
+                             static_cast<DWORD>(std::size(notified)), path.c_str());
+    settings.updateNotifiedVersion = notified;
     return settings;
 }
 

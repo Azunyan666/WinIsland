@@ -5,6 +5,8 @@
 
 #include <windows.h>
 
+#include <string>
+
 enum class ControlCenterTab {
     Dock = 0,
     Appearance = 1,
@@ -26,6 +28,10 @@ bool IsControlCenterOpen();
 void ControlCenterOnDockChanged();
 void ControlCenterOnDeviceSnapshot();
 void ControlCenterOnUiScaleChanged();
+// 启动时自动检查更新的结果（主窗口线程调用），用于刷新「关于」页状态。
+void ControlCenterOnUpdateChecked(bool ok, bool newer, const std::wstring& latest,
+                                  const std::wstring& url,
+                                  const std::wstring& setupUrl);
 
 // 命令行 --settings / 环境变量 WINISLAND_SHOW_SETTINGS：启动时直接打开控制中心
 bool ControlCenterRequested(int argc, wchar_t** argv);

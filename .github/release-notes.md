@@ -14,6 +14,8 @@
 
 程序常驻系统托盘：左键托盘图标打开控制中心，右键可以显示 / 隐藏 Dock、打开使用说明或退出。程序为单实例运行。`settings.ini` 和 `dock.ini` 保存在安装目录，卸载时可以选择保留。外设电量协议来自内置的 BatteryHub（GPL-3.0），最多支持 150 多款鼠标、键盘和耳机。
 
+从 v1.0.2 起，控制中心「关于」页提供**检查更新**：发现新版本后可以直接在应用内下载并启动安装程序，不需要打开浏览器；启动时也会自动检查一次，有新版本会弹出托盘通知。
+
 完整说明见仓库 README：[简体中文](https://github.com/Azunyan666/WinIsland#readme) · [English](https://github.com/Azunyan666/WinIsland/blob/main/README.en.md)
 
 ---
@@ -31,5 +33,7 @@ A macOS-style menu bar, Dynamic Island and Dock for native Windows.
 > The installer is not code-signed, so Windows SmartScreen may warn on first run. Choose "More info → Run anyway". Everything runs locally.
 
 WinIsland lives in the system tray: left-click to open the control center, right-click to show / hide the Dock, open the manual or quit. Settings are stored in `settings.ini` and `dock.ini` next to the executable. Device battery protocols come from the bundled BatteryHub (GPL-3.0), covering 150+ mice, keyboards and headsets.
+
+Starting with v1.0.2, the **About** page in the control center can check for updates: when a new version is available, WinIsland downloads the installer and launches it right from the app, with no browser involved. A silent check also runs at startup and shows a tray notification when an update is available.
 
 License: [GNU GPL-3.0-or-later](https://github.com/Azunyan666/WinIsland/blob/main/LICENSE).

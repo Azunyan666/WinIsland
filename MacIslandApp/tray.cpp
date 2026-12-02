@@ -89,6 +89,10 @@ void HandleTrayCallback(WPARAM wParam, LPARAM lParam) {
         ShowTrayMenu();
         return;
     }
+    if (event == NIN_BALLOONUSERCLICK) {
+        ShowControlCenter(nullptr, ControlCenterTab::About);
+        return;
+    }
     // 单击 / 双击都打开控制中心，和常见桌面工具一致
     if (event == NIN_SELECT || event == NIN_KEYSELECT ||
         event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK) {
@@ -191,6 +195,20 @@ void ShutdownTrayIcon() {
         g_trayHost = nullptr;
     }
     g_taskbarCreatedMessage = 0;
+}
+
+void TrayShowNotification(const std::wstring& title, const std::wstring& text) {
+    if (!g_trayHost || !g_trayAdded) return;
+    NOTIFYICONDATAW data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = g_trayHost;
+    data.uID = kTrayIconId;
+    data.uFlags = NIF_INFO;
+    wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
+    data.dwInfoFlags = NIIF_INFO;
+    data.uTimeout = 10000;
+    Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 void TrayReAdd() {

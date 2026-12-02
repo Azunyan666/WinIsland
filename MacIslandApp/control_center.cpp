@@ -35,12 +35,14 @@
 #include "devices.h"
 #include "drawing.h"
 #include "help.h"
+#include "http.h"
 #include "icons.h"
 #include "miro_theme.h"
 #include "render_state.h"
 #include "start_menu.h"
 #include "startup.h"
 #include "tray.h"
+#include "update.h"
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -59,6 +61,9 @@ constexpr UINT kSearchEditId = 2001;
 constexpr UINT kCityEditId = 2002;
 constexpr UINT_PTR kToastTimerId = 1;
 constexpr UINT_PTR kConfirmTimerId = 3;
+constexpr UINT kCCUpdateReady = WM_APP + 10;        // LPARAM = mi::UpdateCheck*
+constexpr UINT kCCUpdateProgress = WM_APP + 11;     // LPARAM = 0~100
+constexpr UINT kCCUpdateDownloaded = WM_APP + 12;   // LPARAM = DownloadOutcome*
 constexpr UINT kToastMs = 1600;
 constexpr ULONGLONG kConfirmMs = 2600;
 constexpr REAL kScrollBarWidth = 6.0f;
@@ -99,6 +104,7 @@ enum HotId {
     HotLinkFolder,
     HotLinkSettings,
     HotLinkDockIni,
+    HotCheckUpdate,
     HotExit,
     HotRetryStartMenu,
 };
@@ -185,6 +191,15 @@ struct State {
 
     bool maximized = false;
     RECT restoreRect{};
+
+    // 更新检查：0 未检查 / 1 检查中 / 2 已是最新 / 3 有新版本 / 4 失败
+    //           5 正在下载安装包 / 6 安装包已打开
+    int updateState = 0;
+    int updateProgress = 0;
+    std::wstring updateLatest;
+    std::wstring updateUrl;
+    std::wstring updateSetupUrl;
+    std::wstring updateSetupPath;
 
     std::wstring startupError;
     std::wstring toast;
@@ -489,6 +504,72 @@ void ShowToast(const std::wstring& text) {
     g_cc.toastUntil = GetTickCount64() + kToastMs;
     if (g_cc.window) SetTimer(g_cc.window, kToastTimerId, kToastMs, nullptr);
     if (g_cc.window) InvalidateRect(g_cc.window, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- 检查更新
+struct DownloadOutcome {
+    bool ok = false;
+    std::wstring path;
+    std::wstring error;
+};
+
+void BeginUpdateCheck() {
+    if (g_cc.updateState == 1) return;
+    g_cc.updateState = 1;
+    if (g_cc.window) InvalidateRect(g_cc.window, nullptr, FALSE);
+    const HWND window = g_cc.window;
+    auto alive = g_aliveToken;
+    std::thread([window, alive]() {
+        auto* check = new mi::UpdateCheck(mi::CheckLatestRelease());
+        if (!alive || !alive->load() ||
+            !PostMessageW(window, kCCUpdateReady, 0,
+                          reinterpret_cast<LPARAM>(check))) {
+            delete check;
+        }
+    }).detach();
+}
+
+// 在后台把安装包下载到临时目录，完成后由 UI 线程启动安装程序。
+void BeginUpdateDownload() {
+    if (g_cc.updateState == 5 || g_cc.updateSetupUrl.empty()) return;
+    g_cc.updateState = 5;
+    g_cc.updateProgress = 0;
+    if (g_cc.window) InvalidateRect(g_cc.window, nullptr, FALSE);
+    const HWND window = g_cc.window;
+    auto alive = g_aliveToken;
+    const std::wstring url = g_cc.updateSetupUrl;
+    const std::wstring latest = g_cc.updateLatest;
+    std::thread([window, alive, url, latest]() {
+        wchar_t temp[MAX_PATH]{};
+        const DWORD length = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
+        std::wstring path =
+            length > 0 ? std::wstring(temp, length) : std::wstring();
+        path += L"WinIsland-Setup-" + latest + L".exe";
+
+        int lastPercent = -1;
+        const bool ok = mi::DownloadFile(
+            url, path, L"WinIsland/1.0",
+            [&](unsigned long long received, unsigned long long total) {
+                if (total == 0) return;
+                const int percent =
+                    static_cast<int>(received * 100 / total);
+                if (percent == lastPercent) return;
+                lastPercent = percent;
+                if (alive && alive->load()) {
+                    PostMessageW(window, kCCUpdateProgress, 0, percent);
+                }
+            });
+
+        auto* outcome = new DownloadOutcome();
+        outcome->ok = ok;
+        outcome->path = ok ? path : L"";
+        if (!ok) outcome->error = L"下载安装包失败，请检查网络后重试";
+        if (!alive || !alive->load() ||
+            !PostMessageW(window, kCCUpdateDownloaded, 0,
+                          reinterpret_cast<LPARAM>(outcome))) {
+            delete outcome;
+        }
+    }).detach();
 }
 
 // ---------------------------------------------------------------- 开始菜单枚举
@@ -1572,7 +1653,7 @@ void DrawAboutTab(Graphics& graphics, const Cards& cards) {
     DrawBadge(graphics, centerX - 36, left.Y + 38, 72);
     DrawT(graphics, L"WinIsland", g_cc.fonts.big, Ink(),
           F(left.X + 20, left.Y + 122, left.Width - 40, 32), StringAlignmentCenter, false);
-    DrawT(graphics, L"版本 1.0.0", g_cc.fonts.caption, Stone(),
+    DrawT(graphics, L"版本 " + mi::AppVersionText(), g_cc.fonts.caption, Stone(),
           F(left.X + 20, left.Y + 156, left.Width - 40, 18), StringAlignmentCenter, false);
     DrawT(graphics, L"Windows 桌面风格组件：顶部栏、灵动岛与 Dock。",
           g_cc.fonts.caption, Steel(),
@@ -1599,6 +1680,46 @@ void DrawAboutTab(Graphics& graphics, const Cards& cards) {
         DrawArrowRight(graphics, row.X + row.Width - 22, row.Y + 15, Steel());
         AddHot(rows[i].id, -1, row);
     }
+
+    // 检查更新：右侧显示本次检查的状态，有新版本时整行点击即打开下载页
+    const RectF updateRow(left.X + 20, rowTop + 4 * 46, left.Width - 40, 40);
+    const bool updateHover = g_cc.hoverId == HotCheckUpdate;
+    FillRound(graphics, updateHover ? Surface() : SurfaceSoft(),
+              RectF(S(updateRow.X), S(updateRow.Y), S(updateRow.Width),
+                    S(updateRow.Height)), S(10));
+    OutlineRound(graphics, HairlineSoft(), RectF(S(updateRow.X), S(updateRow.Y),
+                                                 S(updateRow.Width), S(updateRow.Height)),
+                 S(10));
+    DrawT(graphics, L"检查更新", g_cc.fonts.body, Charcoal(),
+          F(updateRow.X + 14, updateRow.Y, updateRow.Width - 280, updateRow.Height),
+          StringAlignmentNear, false);
+    std::wstring updateStatus = L"点击检查";
+    Color updateColor = Stone();
+    switch (g_cc.updateState) {
+    case 1: updateStatus = L"正在检查…"; break;
+    case 2: updateStatus = L"已是最新版本"; break;
+    case 3:
+        updateStatus = L"发现 v" + g_cc.updateLatest + L"，点击更新";
+        updateColor = Accent();
+        break;
+    case 4: updateStatus = L"检查失败，点击重试"; break;
+    case 5:
+        updateStatus = g_cc.updateProgress > 0
+            ? L"正在下载 " + std::to_wstring(g_cc.updateProgress) + L"%"
+            : L"正在下载…";
+        updateColor = Accent();
+        break;
+    case 6:
+        updateStatus = L"安装包已下载，点击运行";
+        updateColor = Accent();
+        break;
+    default: break;
+    }
+    DrawT(graphics, updateStatus, g_cc.fonts.caption, updateColor,
+          F(updateRow.X + updateRow.Width - 280, updateRow.Y, 266, updateRow.Height),
+          StringAlignmentFar, false);
+    AddHot(HotCheckUpdate, -1, updateRow);
+
     DrawT(graphics, L"控制中心与使用说明都从程序目录读取配置。", g_cc.fonts.caption, Stone(),
           F(left.X + 20, left.Y + left.Height - 36, left.Width - 40, 18));
 
@@ -2034,6 +2155,26 @@ void HandleHotClick(const HotRect& hot) {
         ShowToast(L"已保存，正在刷新天气");
         break;
     }
+    case HotCheckUpdate:
+        if (g_cc.updateState == 3) {
+            if (!g_cc.updateSetupUrl.empty()) {
+                BeginUpdateDownload();
+                ShowToast(L"正在下载安装包…");
+            } else if (!g_cc.updateUrl.empty()) {
+                // 没有安装包直链时退回发布页
+                ShellExecuteW(g_cc.window, L"open", g_cc.updateUrl.c_str(), nullptr,
+                              nullptr, SW_SHOWNORMAL);
+            }
+        } else if (g_cc.updateState == 5) {
+            ShowToast(L"正在下载安装包…");
+        } else if (g_cc.updateState == 6 && !g_cc.updateSetupPath.empty()) {
+            ShellExecuteW(g_cc.window, L"open", g_cc.updateSetupPath.c_str(),
+                          nullptr, nullptr, SW_SHOWNORMAL);
+        } else {
+            BeginUpdateCheck();
+            if (g_cc.updateState == 1) ShowToast(L"正在检查更新…");
+        }
+        break;
     case HotLinkHelp:
         ShowHelpWindow(g_cc.window);
         break;
@@ -2177,6 +2318,52 @@ LRESULT CALLBACK ControlCenterProc(HWND window, UINT message, WPARAM wParam, LPA
             InvalidateRect(window, nullptr, FALSE);
         }
         return 0;
+    case kCCUpdateReady: {
+        std::unique_ptr<mi::UpdateCheck> check(
+            reinterpret_cast<mi::UpdateCheck*>(lParam));
+        if (check->ok) {
+            g_cc.updateLatest = check->latest;
+            g_cc.updateUrl = check->url;
+            g_cc.updateSetupUrl = check->setupUrl;
+            g_cc.updateState = check->newer ? 3 : 2;
+            ShowToast(check->newer ? L"发现新版本 v" + check->latest
+                                   : L"已是最新版本");
+        } else {
+            g_cc.updateState = 4;
+            ShowToast(check->error.empty() ? L"检查更新失败" : check->error);
+        }
+        return 0;
+    }
+    case kCCUpdateProgress:
+        if (g_cc.updateState == 5) {
+            g_cc.updateProgress = static_cast<int>(lParam);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case kCCUpdateDownloaded: {
+        std::unique_ptr<DownloadOutcome> outcome(
+            reinterpret_cast<DownloadOutcome*>(lParam));
+        if (outcome->ok && !outcome->path.empty()) {
+            g_cc.updateSetupPath = outcome->path;
+            g_cc.updateProgress = 100;
+            g_cc.updateState = 6;
+            const HINSTANCE result = ShellExecuteW(
+                window, L"open", outcome->path.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(result) <= 32) {
+                g_cc.updateState = 4;
+                ShowToast(L"无法启动安装程序，请到 GitHub 手动下载");
+            } else {
+                ShowToast(L"安装程序已打开，按提示完成更新");
+            }
+        } else {
+            g_cc.updateState = 4;
+            ShowToast(outcome->error.empty() ? L"下载安装包失败"
+                                             : outcome->error);
+        }
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    }
     case WM_NCHITTEST: {
         POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ScreenToClient(window, &pt);
@@ -2545,6 +2732,22 @@ void ControlCenterOnDeviceSnapshot() {
 void ControlCenterOnUiScaleChanged() {
     if (!IsControlCenterOpen()) return;
     PostMessageW(g_cc.window, kCCUiScaleChanged, 0, 0);
+}
+
+void ControlCenterOnUpdateChecked(bool ok, bool newer, const std::wstring& latest,
+                                  const std::wstring& url,
+                                  const std::wstring& setupUrl) {
+    // 用户刚点了「检查更新」或正在下载/已拿到安装包，就保留当前状态
+    if (g_cc.updateState == 1 || g_cc.updateState == 5 ||
+        g_cc.updateState == 6) {
+        return;
+    }
+    g_cc.updateLatest = ok ? latest : L"";
+    g_cc.updateUrl = ok ? url : L"";
+    g_cc.updateSetupUrl = ok ? setupUrl : L"";
+    // 自动检查失败时保持「点击检查」，不把错误状态常驻在关于页上
+    g_cc.updateState = ok ? (newer ? 3 : 2) : 0;
+    if (IsControlCenterOpen()) InvalidateRect(g_cc.window, nullptr, FALSE);
 }
 
 bool ControlCenterRequested(int argc, wchar_t** argv) {

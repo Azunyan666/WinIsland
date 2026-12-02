@@ -24,6 +24,7 @@ struct Settings {
     bool dockVisible = true;
     int taskbarEffect = 0;  // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
     bool taskbarAutoHide = false;
+    std::wstring updateNotifiedVersion;  // 已提醒过的新版本，避免每次启动重复弹通知
     bool existed = false;   // 读取时配置文件是否已存在
 };
 

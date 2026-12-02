@@ -32,6 +32,7 @@
 #include <map>
 #include <winhttp.h>
 #include "weather.h"
+#include "update.h"
 #include "icons.h"
 #include "start_menu.h"
 #include "winisland_types.h"
@@ -102,6 +103,7 @@ constexpr UINT WM_APP_EXIT = WM_APP + 1;
 constexpr UINT WM_APP_WEATHER = WM_APP + 2;
 constexpr UINT WM_APP_MEDIA = WM_APP + 3;
 constexpr UINT WM_APP_DEVICES = WM_APP + 4;
+constexpr UINT WM_APP_UPDATE = WM_APP + 9;  // LPARAM = mi::UpdateCheck*
 constexpr UINT kBarOpenExplorer = 1401;
 constexpr UINT kBarDownloads = 1402;
 constexpr UINT kBarSettings = 1403;
@@ -163,6 +165,7 @@ bool g_islandPageChangedByUser = false;
 bool g_mediaWasPlaying = false;
 int g_glassLevel = 0;
 bool g_menuBarDark = false;   // true -> 顶部栏文字/图标用深色（浅色壁纸下更清楚）
+std::wstring g_updateNotifiedVersion;  // 已经弹过托盘通知的新版本
 int g_fisheyeLevel = 2;
 int g_taskbarEffect = 0;      // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
 bool g_taskbarAutoHide = false;
@@ -279,6 +282,7 @@ void SaveSettings() {
     settings.city = g_weatherCity;
     settings.uiScale = g_uiScaleConfigured;
     settings.menuBarDark = g_menuBarDark;
+    settings.updateNotifiedVersion = g_updateNotifiedVersion;
     settings.dockVisible = g_dock ? IsWindowVisible(g_dock) != FALSE : true;
     settings.taskbarEffect = g_taskbarEffect;
     settings.taskbarAutoHide = g_taskbarAutoHide;
@@ -293,6 +297,7 @@ void LoadSettings() {
     g_weatherAutoLocation = settings.autoLocation;
     g_uiScaleConfigured = settings.uiScale;
     g_menuBarDark = settings.menuBarDark;
+    g_updateNotifiedVersion = settings.updateNotifiedVersion;
     g_taskbarEffect = std::clamp(settings.taskbarEffect, 0, 3);
     g_taskbarAutoHide = settings.taskbarAutoHide;
     if (!g_weatherCity.empty()) g_weatherText = g_weatherCity + L"  正在获取天气…";
@@ -384,6 +389,19 @@ void FetchWeatherAsync() {
         }
         delete update;
         g_weatherBusy = false;
+    }).detach();
+}
+
+// 启动时静默查一次 GitHub Releases：有新版本才弹托盘通知，失败不打扰用户。
+void CheckForUpdatesAsync() {
+    std::thread([]() {
+        auto* check = new mi::UpdateCheck(mi::CheckLatestRelease());
+        if (!g_shuttingDown && g_window &&
+            PostMessageW(g_window, WM_APP_UPDATE, 0,
+                         reinterpret_cast<LPARAM>(check))) {
+            return;
+        }
+        delete check;
     }).detach();
 }
 
@@ -2368,6 +2386,21 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (g_expanded) Render(g_window, WindowKind::Island);
         return 0;
     }
+    case WM_APP_UPDATE: {
+        std::unique_ptr<mi::UpdateCheck> check(
+            reinterpret_cast<mi::UpdateCheck*>(lParam));
+        // 自动检查的结果同步给控制中心：关于页开着时直接显示状态
+        ControlCenterOnUpdateChecked(check->ok, check->newer, check->latest,
+                                     check->url, check->setupUrl);
+        if (check->ok && check->newer && check->latest != g_updateNotifiedVersion) {
+            TrayShowNotification(
+                L"WinIsland 有新版本",
+                L"v" + check->latest + L" 已发布，点击此通知查看更新方式。");
+            g_updateNotifiedVersion = check->latest;
+            SaveSettings();
+        }
+        return 0;
+    }
     case WM_APP_MEDIA: {
         std::unique_ptr<MediaSnapshot> snapshot(reinterpret_cast<MediaSnapshot*>(lParam));
         const bool trackChanged = snapshot->trackChanged;
@@ -2876,6 +2909,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     if (!cfg::LoadSettings().dockVisible) ShowWindow(g_dock, SW_HIDE);
 
     InitTrayIcon(instance);
+    CheckForUpdatesAsync();
 
     if (arguments && HelpRequested(argumentCount, arguments)) {
         ShowHelpWindow(g_menuBar);
