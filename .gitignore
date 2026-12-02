@@ -28,6 +28,8 @@ MacIslandApp/obj/
 MacIslandApp/third_party/batteryhub/target/
 MacIslandApp/third_party/batteryhub-ffi/target/
 MacIslandApp/batteryhub_ffi.dll
+MacIslandApp/WinIslandTaskbarHost.dll
+MacIslandApp/WinIslandTaskbarHost.lib
 
 # 本机 crates.io 镜像设置（各人网络环境不同，不随仓库分发）
 MacIslandApp/third_party/.cargo/

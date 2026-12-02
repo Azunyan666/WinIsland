@@ -78,7 +78,7 @@ jobs:
         shell: powershell
         run: |
           $version = "${{ steps.version.outputs.version }}"
-          Compress-Archive -Path MacIslandApp\WinIsland.exe, MacIslandApp\batteryhub_ffi.dll, MacIslandApp\README.md, LICENSE -DestinationPath "dist\WinIsland-$version-portable.zip" -Force
+          Compress-Archive -Path MacIslandApp\WinIsland.exe, MacIslandApp\WinIslandTaskbarHost.dll, MacIslandApp\batteryhub_ffi.dll, MacIslandApp\README.md, LICENSE -DestinationPath "dist\WinIsland-$version-portable.zip" -Force
           Get-ChildItem dist -File | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"

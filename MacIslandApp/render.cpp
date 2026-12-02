@@ -12,31 +12,49 @@
 
 using namespace Gdiplus;
 
+namespace {
+
+// 顶部栏文字与图标默认白色加粗；用户在控制中心打开「深色文字」后换成深墨，
+// 便于浅色壁纸下看清。g_menuBarDark 是持久化的设置项。
+Color MenuInk() {
+    return g_menuBarDark ? Color(238, 24, 26, 32) : ui::TextPrimary();
+}
+Color MenuInkMuted() {
+    return g_menuBarDark ? Color(208, 52, 58, 70) : ui::TextSecondary();
+}
+Color MenuHoverHighlight() {
+    return g_menuBarDark ? Color(38, 0, 0, 0) : Color(42, 255, 255, 255);
+}
+
+}  // namespace
+
 // 顶部栏内容：只负责绘制，画布与胶囊路径由 Render 提供
 void RenderMenuBarContent(Graphics& graphics, int width, int height) {
     DrawWindowsLogo(graphics, 15.0f, 9.0f, 16.0f, Color(238, 36, 126, 245));
+    const Color ink = MenuInk();
+    const Color muted = MenuInkMuted();
     for (int i = 0; i < kMenuBarItemCount; ++i) {
         const MenuBarItem& item = kMenuBarItems[i];
         if (i == g_menuBarHoverItem) {
             GraphicsPath highlight;
             AddRoundRect(highlight, static_cast<REAL>(item.start), 4.0f,
                          static_cast<REAL>(item.width) - 3.0f, 26.0f, 9.0f);
-            SolidBrush highlightBrush(Color(42, 255, 255, 255));
+            SolidBrush highlightBrush(MenuHoverHighlight());
             graphics.FillPath(&highlightBrush, &highlight);
         }
         DrawText(graphics, item.label, static_cast<REAL>(item.start) + 7.0f, 1.0f,
                  static_cast<REAL>(item.width) - 14.0f, 30.0f, ui::TextBody,
-                 ui::TextPrimary(), StringAlignmentCenter);
+                 ink, StringAlignmentCenter, true);
     }
     // 右侧状态：电池图标（数字画在电池内，充电时右侧是绿色闪电）+ 日期时间。
     // 窄屏只留时间，避免和菜单文字挤在一起。
     const REAL rightEdge = static_cast<REAL>(width) - 16.0f;
     std::wstring tail = CurrentDate() + L"   ·   " + CurrentTime();
     if (width < 1200) tail = CurrentTime();
-    const REAL tailWidth = MeasureTextWidth(graphics, tail, ui::TextBody);
+    const REAL tailWidth = MeasureTextWidth(graphics, tail, ui::TextBody, true);
     // 测量值比实际排版盒略窄，宽度多留一点，否则最后一个数字会被省略号截掉
     DrawText(graphics, tail, rightEdge - tailWidth - 16.0f, 1.0f, tailWidth + 16.0f, 30.0f,
-             ui::TextBody, ui::TextSecondary(), StringAlignmentFar);
+             ui::TextBody, muted, StringAlignmentFar, true);
 
     const bool hasBattery =
         g_power.BatteryFlag != 128 && g_power.BatteryLifePercent != 255;
@@ -47,7 +65,7 @@ void RenderMenuBarContent(Graphics& graphics, int width, int height) {
         (g_power.BatteryFlag & 8) != 0 || (!hasBattery && g_power.ACLineStatus == 1);
     // 电池图标按文字的光学中心对齐：汉字/数字的墨迹中心比排版盒中心略高
     const REAL batteryRight = rightEdge - tailWidth - 16.0f;
-    DrawBatteryStatus(graphics, batteryRight, 15.5f, percent, charging, hasBattery);
+    DrawBatteryStatus(graphics, batteryRight, 15.5f, percent, charging, hasBattery, ink);
 
     // 设备电量：耳机 / 鼠标 / 键盘从电脑电量往左排，读不到电量或没连接的不占位。
     // 窗口不够宽时整组隐藏，避免和左侧菜单文字挤在一起。
@@ -65,12 +83,12 @@ void RenderMenuBarContent(Graphics& graphics, int width, int height) {
         for (const MenuDeviceBattery& item : devices) {
             if (!item.device->present || item.device->battery < 0) continue;
             const std::wstring text = std::to_wstring(item.device->battery) + L"%";
-            const REAL textWidth = MeasureTextWidth(graphics, text, ui::TextBody);
+            const REAL textWidth = MeasureTextWidth(graphics, text, ui::TextBody, true);
             const REAL x = cursor - (iconSize + iconGap + textWidth);
             DrawDeviceGlyph(graphics, item.kind, x + iconSize / 2.0f, 15.5f, iconSize,
-                            ui::TextSecondary());
+                            muted);
             DrawText(graphics, text, x + iconSize + iconGap, 1.0f, textWidth + 6.0f, 30.0f,
-                     ui::TextBody, ui::TextSecondary(), StringAlignmentNear);
+                     ui::TextBody, muted, StringAlignmentNear, true);
             cursor = x - chipGap;
         }
     }
@@ -260,7 +278,8 @@ void DrawDeviceRow(Graphics& graphics, REAL top, int kind, const wchar_t* label,
     DrawText(graphics, DeviceStatusText(device), 258.0f, top + 8.0f, 122.0f, 16.0f, 9.5f,
              ui::TextSecondary(), StringAlignmentFar);
     if (device.present && device.battery >= 0) {
-        DrawBatteryStatus(graphics, 424.0f, centerY, device.battery, device.charging, true);
+        DrawBatteryStatus(graphics, 424.0f, centerY, device.battery, device.charging, true,
+                          ui::TextPrimary());
     } else {
         DrawText(graphics, L"—", 396.0f, top + 8.0f, 28.0f, 16.0f, 10.5f,
                  ui::TextTertiary(), StringAlignmentFar);

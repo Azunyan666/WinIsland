@@ -76,10 +76,13 @@ std::wstring BuildSettingsText(const cfg::Settings& settings) {
     if (settings.uiScale > 0) {
         text += L"UiScale=" + std::to_wstring(settings.uiScale) + L"\r\n";
     }
+    text += L"MenuBarDark=" + std::to_wstring(settings.menuBarDark ? 1 : 0) + L"\r\n";
     text += L"[Dock]\r\nFisheye=" + std::to_wstring(settings.fisheye) + L"\r\n";
     text += L"Visible=" + std::to_wstring(settings.dockVisible ? 1 : 0) + L"\r\n";
     text += L"[Weather]\r\nCity=" + settings.city + L"\r\n";
     text += L"AutoLocation=" + std::to_wstring(settings.autoLocation ? 1 : 0) + L"\r\n";
+    text += L"[Taskbar]\r\nEffect=" + std::to_wstring(settings.taskbarEffect) + L"\r\n";
+    text += L"AutoHide=" + std::to_wstring(settings.taskbarAutoHide ? 1 : 0) + L"\r\n";
     return text;
 }
 
@@ -121,6 +124,8 @@ Settings LoadSettings() {
         GetPrivateProfileIntW(L"Dock", L"Fisheye", 2, path.c_str()), 0, 2);
     const int scale = GetPrivateProfileIntW(L"Appearance", L"UiScale", 0, path.c_str());
     settings.uiScale = scale >= 100 && scale <= 200 ? scale : 0;
+    settings.menuBarDark = GetPrivateProfileIntW(
+        L"Appearance", L"MenuBarDark", 0, path.c_str()) != 0;
     wchar_t city[128]{};
     GetPrivateProfileStringW(L"Weather", L"City", L"", city,
                              static_cast<DWORD>(std::size(city)), path.c_str());
@@ -129,6 +134,10 @@ Settings LoadSettings() {
         L"Weather", L"AutoLocation", 1, path.c_str()) != 0;
     settings.dockVisible = GetPrivateProfileIntW(
         L"Dock", L"Visible", 1, path.c_str()) != 0;
+    settings.taskbarEffect = std::clamp<int>(
+        GetPrivateProfileIntW(L"Taskbar", L"Effect", 0, path.c_str()), 0, 3);
+    settings.taskbarAutoHide = GetPrivateProfileIntW(
+        L"Taskbar", L"AutoHide", 0, path.c_str()) != 0;
     return settings;
 }
 

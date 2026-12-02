@@ -35,6 +35,7 @@ inline int UnscalePx(int value) {
 
 // 顶部栏 / 灵动岛
 extern int g_menuBarHoverItem;
+extern bool g_menuBarDark;   // true 时顶部栏文字/图标用深色，默认白色加粗
 extern bool g_expanded;
 extern bool g_islandAnimating;
 extern IslandPage g_islandPage;

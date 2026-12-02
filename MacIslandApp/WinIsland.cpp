@@ -50,6 +50,7 @@
 #include "help.h"
 #include "control_center.h"
 #include "tray.h"
+#include "taskbar.h"
 #include "app_settings.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -161,7 +162,10 @@ IslandPage g_islandPage = IslandPage::Player;
 bool g_islandPageChangedByUser = false;
 bool g_mediaWasPlaying = false;
 int g_glassLevel = 0;
+bool g_menuBarDark = false;   // true -> 顶部栏文字/图标用深色（浅色壁纸下更清楚）
 int g_fisheyeLevel = 2;
+int g_taskbarEffect = 0;      // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
+bool g_taskbarAutoHide = false;
 int g_dockHoverX = -1;
 int g_dockPressedIndex = -1;
 int g_dockDragSource = -1;
@@ -274,7 +278,10 @@ void SaveSettings() {
     settings.autoLocation = g_weatherAutoLocation;
     settings.city = g_weatherCity;
     settings.uiScale = g_uiScaleConfigured;
+    settings.menuBarDark = g_menuBarDark;
     settings.dockVisible = g_dock ? IsWindowVisible(g_dock) != FALSE : true;
+    settings.taskbarEffect = g_taskbarEffect;
+    settings.taskbarAutoHide = g_taskbarAutoHide;
     cfg::SaveSettings(settings);
 }
 
@@ -285,6 +292,9 @@ void LoadSettings() {
     g_weatherCity = settings.city;
     g_weatherAutoLocation = settings.autoLocation;
     g_uiScaleConfigured = settings.uiScale;
+    g_menuBarDark = settings.menuBarDark;
+    g_taskbarEffect = std::clamp(settings.taskbarEffect, 0, 3);
+    g_taskbarAutoHide = settings.taskbarAutoHide;
     if (!g_weatherCity.empty()) g_weatherText = g_weatherCity + L"  正在获取天气…";
     else if (g_weatherAutoLocation) g_weatherText = L"正在自动定位天气…";
     if (!settings.existed) SaveSettings();
@@ -2216,6 +2226,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         // 避免落入下面每秒一次的全量刷新。
         if (wParam != kTimerId) return 0;
         UpdateSystemStats();
+        TaskbarTick();
         if (!g_mediaBusy && GetTickCount64() - g_lastMediaUpdate >= 1200) {
             g_mediaBusy = true;
             g_lastMediaUpdate = GetTickCount64();
@@ -2594,6 +2605,15 @@ void SetGlassLevel(int level) {
     ControlCenterOnDockChanged();  // 让控制中心的色卡 / 预览立即跟上
 }
 
+bool MenuBarDarkText() { return g_menuBarDark; }
+
+void SetMenuBarDarkText(bool dark) {
+    g_menuBarDark = dark;
+    SaveSettings();
+    ApplySettings();
+    ControlCenterOnDockChanged();
+}
+
 int CurrentFisheyeLevel() { return g_fisheyeLevel; }
 
 void SetFisheyeLevel(int level) {
@@ -2601,6 +2621,25 @@ void SetFisheyeLevel(int level) {
     SaveSettings();
     ApplySettings();
     ControlCenterOnDockChanged();
+}
+
+int CurrentTaskbarEffect() { return g_taskbarEffect; }
+
+void SetTaskbarEffect(int effect) {
+    effect = std::clamp(effect, 0, 3);
+    if (effect == g_taskbarEffect) return;
+    g_taskbarEffect = effect;
+    SaveSettings();
+    TaskbarApplyEffect(effect);
+}
+
+bool TaskbarAutoHideEnabled() { return g_taskbarAutoHide; }
+
+void SetTaskbarAutoHideEnabled(bool enabled) {
+    if (enabled == g_taskbarAutoHide) return;
+    g_taskbarAutoHide = enabled;
+    SaveSettings();
+    TaskbarSetAutoHide(enabled);
 }
 
 // 运行期切换缩放：所有窗口与字体都按 g_uiScale 重建，不重启。
@@ -2821,6 +2860,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     UpdateWindowPosition(g_menuBar, WindowKind::MenuBar);
     UpdateWindowPosition(g_dock, WindowKind::Dock);
     UpdateWindowPosition(g_window, WindowKind::Island);
+    TaskbarStart(g_taskbarEffect, g_taskbarAutoHide);
     UpdateClipboardText();
     FetchWeatherAsync();
     g_mediaBusy = true;
@@ -2851,6 +2891,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         DispatchMessageW(&message);
     }
 
+    TaskbarShutdown();
     CloseControlCenter();
     CloseHelpWindow();
     ShutdownTrayIcon();

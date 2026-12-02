@@ -21,6 +21,14 @@ void SetGlassLevel(int level);
 int CurrentFisheyeLevel();  // 0 关闭 / 1 柔和 / 2 强
 void SetFisheyeLevel(int level);
 
+bool MenuBarDarkText();  // true = 顶部栏文字/图标用深色
+void SetMenuBarDarkText(bool dark);
+
+int CurrentTaskbarEffect();  // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
+void SetTaskbarEffect(int effect);
+bool TaskbarAutoHideEnabled();
+void SetTaskbarAutoHideEnabled(bool enabled);
+
 void SetWeatherPreference(const std::wstring& city, bool autoLocation);
 bool WeatherAutoLocation();
 std::wstring WeatherCity();

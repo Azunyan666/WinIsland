@@ -34,8 +34,9 @@ WinIsland is drawn directly with Win32 + GDI+. It does not need Rainmeter, Elect
 
 ### Control center
 
-- Four pages — Dock, Appearance, Devices and About — switchable with `Ctrl+1` to `Ctrl+4`;
+- Five pages — Dock, Appearance, Devices, About and Taskbar — switchable with `Ctrl+1` to `Ctrl+5`;
 - Appearance: three glass levels, three Dock fisheye levels, and six UI scale steps (auto or 110%–200%), applied instantly;
+- Taskbar: System default, Clear, Blur or Acrylic (materials require Windows 11), plus an auto-hide switch. The material is drawn by a small XAML host injected into Explorer and can be restored at any time;
 - Devices: device state and battery, with shortcuts to Windows Bluetooth, Device Manager, Sound and Printers settings;
 - About: launch at login, Dock visibility, weather city, and links to the manual and configuration files.
 

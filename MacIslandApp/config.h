@@ -20,7 +20,10 @@ struct Settings {
     bool autoLocation = true;
     std::wstring city;
     int uiScale = 0;        // 0 = 自动；100~200 = 固定档位
+    bool menuBarDark = false;  // 顶部栏文字/图标用深色（浅色壁纸下更清楚）
     bool dockVisible = true;
+    int taskbarEffect = 0;  // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
+    bool taskbarAutoHide = false;
     bool existed = false;   // 读取时配置文件是否已存在
 };
 

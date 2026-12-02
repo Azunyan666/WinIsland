@@ -233,7 +233,7 @@ REAL BatteryStatusWidth(bool charging) {
 }
 
 void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent,
-                       bool charging, bool hasBattery) {
+                       bool charging, bool hasBattery, Color ink) {
     const REAL bodyW = 34.0f;
     const REAL bodyH = 16.0f;
     const REAL nubW = 2.6f;
@@ -255,19 +255,19 @@ void DrawBatteryStatus(Graphics& graphics, REAL right, REAL centerY, int percent
                                 : Color(hasBattery ? 46 : 30, 255, 255, 255);
     SolidBrush fillBrush(fill);
     graphics.FillPath(&fillBrush, &body);
-    Pen outline(ui::TextPrimary(), 1.6f);
+    Pen outline(ink, 1.6f);
     graphics.DrawPath(&outline, &body);
 
     // 正极触点
     GraphicsPath nub;
     AddRoundRect(nub, bodyX + bodyW + 0.8f, centerY - nubH / 2.0f, nubW, nubH, 1.2f);
-    SolidBrush nubBrush(Color(232, 248, 250, 252));
+    SolidBrush nubBrush(ink);
     graphics.FillPath(&nubBrush, &nub);
 
     if (hasBattery) {
         wchar_t digits[8]{};
         swprintf_s(digits, L"%d", percent);
-        Color digitColor = ui::TextPrimary();
+        Color digitColor = ink;
         if (!charging) {
             if (percent <= 10) digitColor = Color(255, 255, 118, 104);
             else if (percent <= 20) digitColor = Color(255, 255, 192, 92);

@@ -1,6 +1,6 @@
 #pragma once
 
-// WinIsland 控制中心：独立的普通窗口，集中管理 Dock、外观、设备与启动项。
+// WinIsland 控制中心：独立的普通窗口，集中管理 Dock、外观、任务栏、设备与启动项。
 // 布局与「使用说明」不同：固定标题栏 + 横向标签卡 + 板式两列卡片（Miro 风格）。
 
 #include <windows.h>
@@ -10,6 +10,7 @@ enum class ControlCenterTab {
     Appearance = 1,
     Devices = 2,
     About = 3,
+    Taskbar = 4,
 };
 
 // 控制中心相关消息（WM_APP + 5 被托盘回调占用）

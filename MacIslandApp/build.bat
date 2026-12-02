@@ -38,8 +38,15 @@ if exist "third_party\batteryhub-ffi\Cargo.toml" (
 rc /nologo /fo "obj\\WinIsland.res" "WinIsland.rc"
 rem C++/WinRT still includes <experimental/coroutine>; newer MSVC turns that
 rem include into an error unless this suppression macro is defined.
-cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /Fo"obj\\" /Fe"WinIsland.exe" "WinIsland.cpp" "dock_popup.cpp" "render.cpp" "drawing.cpp" "dock_layout.cpp" "config.cpp" "weather.cpp" "icons.cpp" "start_menu.cpp" "media.cpp" "devices.cpp" "help.cpp" "control_center.cpp" "tray.cpp" "startup.cpp" "obj\\WinIsland.res" /link /SUBSYSTEM:WINDOWS
+cl /nologo /std:c++17 /utf-8 /O2 /EHsc /DUNICODE /D_UNICODE /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /Fo"obj\\" /Fe"WinIsland.exe" "WinIsland.cpp" "dock_popup.cpp" "render.cpp" "drawing.cpp" "dock_layout.cpp" "config.cpp" "weather.cpp" "icons.cpp" "start_menu.cpp" "media.cpp" "devices.cpp" "help.cpp" "control_center.cpp" "tray.cpp" "startup.cpp" "taskbar.cpp" "obj\\WinIsland.res" /link /SUBSYSTEM:WINDOWS
 set "BUILD=%ERRORLEVEL%"
+if not "%BUILD%"=="0" goto build_done
+rem The material host is injected into explorer.exe. Build it with the static
+rem CRT so it does not depend on a VC++ redistributable being present there.
+if not exist "obj\\host" mkdir "obj\\host"
+cl /nologo /std:c++17 /utf-8 /O2 /MT /EHsc /DUNICODE /D_UNICODE /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /LD /Fo"obj\\host\\" /Fe"WinIslandTaskbarHost.dll" "taskbar_host\\taskbar_host.cpp" "taskbar_host\\effects.cpp" "taskbar_host\\blur_brush.cpp" "taskbar_host\\taskbar_host.def" /link /SUBSYSTEM:WINDOWS /MACHINE:X64 windowsapp.lib ole32.lib oleaut32.lib user32.lib dxguid.lib d2d1.lib
+set "BUILD=%ERRORLEVEL%"
+:build_done
 echo EXITCODE=%BUILD%
 popd
 exit /b %BUILD%

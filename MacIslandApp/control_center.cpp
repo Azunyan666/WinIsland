@@ -85,6 +85,9 @@ enum HotId {
     HotGlass,
     HotFish,
     HotScale,
+    HotMenuBarDark,
+    HotTaskbarEffect,
+    HotTaskbarAutoHide,
     HotDeviceRow,
     HotQuickLink,
     HotRefresh,
@@ -197,7 +200,7 @@ struct State {
     RECT addViewport{};
     RECT dockTrack{};
     RECT addTrack{};
-    RECT tabs[4]{};
+    RECT tabs[5]{};
 
     HICON iconBig = nullptr;
     HICON iconSmall = nullptr;
@@ -694,6 +697,7 @@ Cards ComputeCards(ControlCenterTab tab) {
     if (tab == ControlCenterTab::Appearance) leftRatio = 0.52f;
     else if (tab == ControlCenterTab::Devices) leftRatio = 0.60f;
     else if (tab == ControlCenterTab::About) leftRatio = 0.54f;
+    else if (tab == ControlCenterTab::Taskbar) leftRatio = 0.54f;
     const REAL leftWidth = std::floor(avail * leftRatio);
     Cards cards;
     cards.left = F(margin, top, leftWidth, bottom - top);
@@ -762,11 +766,12 @@ void DrawTabs(Graphics& graphics) {
     constexpr REAL gap = 12.0f;
     constexpr REAL top = 104.0f;
     constexpr REAL height = 76.0f;
-    const REAL width = (W - margin * 2 - gap * 3) / 4.0f;
-    static const wchar_t* titles[] = {L"Dock", L"外观", L"设备", L"关于"};
+    const REAL width = (W - margin * 2 - gap * 4) / 5.0f;
+    static const wchar_t* titles[] = {L"Dock", L"外观", L"设备", L"关于", L"任务栏"};
     static const wchar_t* subs[] = {L"排序与添加应用", L"玻璃 · 鱼眼 · 缩放",
-                                    L"状态与快捷入口", L"启动与维护"};
-    for (int i = 0; i < 4; ++i) {
+                                    L"状态与快捷入口", L"启动与维护",
+                                    L"透明 · 模糊 · 隐藏"};
+    for (int i = 0; i < 5; ++i) {
         const RectF r(margin + i * (width + gap), top, width, height);
         const bool active = static_cast<int>(g_cc.tab) == i;
         const bool hover = g_cc.hoverId == HotTab && g_cc.hoverIndex == i;
@@ -1224,6 +1229,23 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
           g_cc.fonts.caption, Stone(),
           F(left.X + 20, left.Y + 332, left.Width - 40, 34));
 
+    // 顶部栏文字：默认白色加粗，浅色壁纸下可切成深色
+    DrawT(graphics, L"顶部栏文字", g_cc.fonts.micro, Steel(),
+          F(left.X + 20, left.Y + 378, left.Width - 40, 16));
+    const RectF inkRow(left.X + 16, left.Y + 398, left.Width - 32, 52);
+    if (g_cc.hoverId == HotMenuBarDark) {
+        FillRound(graphics, Surface(), RectF(S(inkRow.X), S(inkRow.Y),
+                                             S(inkRow.Width), S(inkRow.Height)), S(12));
+    }
+    DrawT(graphics, L"深色文字与图标", g_cc.fonts.bodyBold, Charcoal(),
+          F(inkRow.X + 12, inkRow.Y + 7, inkRow.Width - 80, 20));
+    DrawT(graphics, MenuBarDarkText() ? L"浅色壁纸下更清楚" : L"白色加粗，深色壁纸下更醒目",
+          g_cc.fonts.caption, Stone(),
+          F(inkRow.X + 12, inkRow.Y + 27, inkRow.Width - 80, 16));
+    DrawSwitch(graphics, inkRow.X + inkRow.Width - 52, inkRow.Y + 15,
+               MenuBarDarkText());
+    AddHot(HotMenuBarDark, -1, inkRow);
+
     // ---- 右卡：即时预览
     DrawT(graphics, L"即时预览", g_cc.fonts.cardTitle, Ink(),
           F(right.X + 20, right.Y + 16, right.Width - 40, 24));
@@ -1275,6 +1297,145 @@ void DrawAppearanceTab(Graphics& graphics, const Cards& cards) {
                fishNames[CurrentFisheyeLevel()], CurrentUiScalePercent());
     DrawCapsule(graphics, chip, Surface(), Steel(), right.X + 20, right.Y + 268, 30,
                 g_cc.fonts.caption, 12);
+}
+
+// ---------------------------------------------------------------- 任务栏页
+void DrawTaskbarTab(Graphics& graphics, const Cards& cards) {
+    const RectF left = cards.left;
+    const RectF right = cards.right;
+    DrawCard(graphics, left);
+    DrawCard(graphics, right);
+
+    DrawT(graphics, L"任务栏", g_cc.fonts.cardTitle, Ink(),
+          F(left.X + 20, left.Y + 16, left.Width - 40, 24));
+    DrawT(graphics, L"直接替换资源管理器里的任务栏背景画刷，可随时还原", g_cc.fonts.cardSub,
+          Stone(), F(left.X + 20, left.Y + 42, left.Width - 40, 18));
+
+    // 外观效果
+    DrawT(graphics, L"外观效果", g_cc.fonts.micro, Steel(),
+          F(left.X + 20, left.Y + 72, left.Width - 40, 16));
+    static const wchar_t* effectLabels[] = {L"系统默认", L"透明", L"模糊", L"亚克力"};
+    const REAL effectGap = 8;
+    const REAL effectW = (left.Width - 40 - effectGap * 3) / 4;
+    for (int i = 0; i < 4; ++i) {
+        const RectF tile(left.X + 20 + i * (effectW + effectGap), left.Y + 92,
+                         effectW, 72);
+        const bool active = CurrentTaskbarEffect() == i;
+        FillRound(graphics, SurfaceSoft(), RectF(S(tile.X), S(tile.Y), S(tile.Width),
+                                                 S(tile.Height)), S(12));
+        // 小色块示意：系统默认用浅色卡，透明用描边，模糊与亚克力依次加深
+        const RectF swatch(tile.X + 12, tile.Y + 14, tile.Width - 24, 24);
+        if (i == 0) {
+            FillRound(graphics, Canvas(), RectF(S(swatch.X), S(swatch.Y), S(swatch.Width),
+                                                S(swatch.Height)), S(7));
+            OutlineRound(graphics, Hairline(), RectF(S(swatch.X), S(swatch.Y),
+                                                     S(swatch.Width), S(swatch.Height)),
+                         S(7));
+        } else if (i == 1) {
+            FillRound(graphics, Color(24, 20, 22, 30), RectF(S(swatch.X), S(swatch.Y),
+                                                             S(swatch.Width), S(swatch.Height)), S(7));
+            OutlineRound(graphics, HairlineStrong(), RectF(S(swatch.X), S(swatch.Y),
+                                                           S(swatch.Width), S(swatch.Height)),
+                         S(7));
+        } else {
+            const BYTE alpha = i == 2 ? 120 : 176;
+            FillRound(graphics, Color(alpha, 84, 104, 138),
+                      RectF(S(swatch.X), S(swatch.Y), S(swatch.Width), S(swatch.Height)),
+                      S(7));
+        }
+        if (active) {
+            OutlineRound(graphics, Accent(), RectF(S(tile.X), S(tile.Y), S(tile.Width),
+                                                   S(tile.Height)), S(12), 2.0f);
+        }
+        DrawT(graphics, effectLabels[i], g_cc.fonts.caption,
+              active ? Ink() : Steel(),
+              F(tile.X, tile.Y + 45, tile.Width, 18), StringAlignmentCenter, false);
+        AddHot(HotTaskbarEffect, i, tile);
+    }
+
+    // 自动隐藏
+    const RectF hideRow(left.X + 16, left.Y + 184, left.Width - 32, 52);
+    if (g_cc.hoverId == HotTaskbarAutoHide) {
+        FillRound(graphics, Surface(), RectF(S(hideRow.X), S(hideRow.Y),
+                                             S(hideRow.Width), S(hideRow.Height)), S(12));
+    }
+    DrawT(graphics, L"自动隐藏任务栏", g_cc.fonts.bodyBold, Charcoal(),
+          F(hideRow.X + 12, hideRow.Y + 7, hideRow.Width - 80, 20));
+    DrawT(graphics, TaskbarAutoHideEnabled() ? L"鼠标移开后收起，移到屏幕边缘再出现"
+                                             : L"任务栏始终固定在屏幕边缘",
+          g_cc.fonts.caption, Stone(),
+          F(hideRow.X + 12, hideRow.Y + 27, hideRow.Width - 80, 16));
+    DrawSwitch(graphics, hideRow.X + hideRow.Width - 52, hideRow.Y + 15,
+               TaskbarAutoHideEnabled());
+    AddHot(HotTaskbarAutoHide, -1, hideRow);
+
+    DrawT(graphics, L"“系统默认”会原样还原 Windows 的任务栏材质。", g_cc.fonts.caption,
+          Stone(), F(left.X + 20, left.Y + 252, left.Width - 40, 18));
+    DrawT(graphics, L"首次切换会向资源管理器注入约 230 KB 的宿主 DLL，之后即点即换。",
+          g_cc.fonts.caption, Stone(),
+          F(left.X + 20, left.Y + 272, left.Width - 40, 18));
+
+    // ---- 右卡：效果说明与预览
+    DrawT(graphics, L"效果说明", g_cc.fonts.cardTitle, Ink(),
+          F(right.X + 20, right.Y + 16, right.Width - 40, 24));
+    DrawT(graphics, L"主屏与副屏任务栏会一起变化", g_cc.fonts.cardSub, Stone(),
+          F(right.X + 20, right.Y + 42, right.Width - 40, 18));
+
+    struct EffectInfo {
+        const wchar_t* name;
+        const wchar_t* detail;
+        Color swatch;
+    };
+    const EffectInfo effects[] = {
+        {L"系统默认", L"Windows 原生材质，不修改任何参数", Color(255, 242, 243, 245)},
+        {L"透明", L"去掉底色，只留下图标与文字", Color(40, 30, 34, 44)},
+        {L"模糊", L"毛玻璃效果，透出壁纸的明暗", Color(130, 120, 130, 150)},
+        {L"亚克力", L"磨砂玻璃并叠加主题色调", Color(180, 90, 110, 140)},
+    };
+    for (int i = 0; i < 4; ++i) {
+        const REAL rowY = right.Y + 72 + i * 52;
+        const RectF swatch(right.X + 20, rowY, 40, 38);
+        FillRound(graphics, effects[i].swatch, RectF(S(swatch.X), S(swatch.Y),
+                                                     S(swatch.Width), S(swatch.Height)), S(9));
+        if (i == 0) {
+            OutlineRound(graphics, Hairline(), RectF(S(swatch.X), S(swatch.Y),
+                                                     S(swatch.Width), S(swatch.Height)),
+                         S(9));
+        }
+        DrawT(graphics, effects[i].name, g_cc.fonts.bodyBold, Charcoal(),
+              F(right.X + 72, rowY + 1, right.Width - 92, 20));
+        DrawT(graphics, effects[i].detail, g_cc.fonts.caption, Stone(),
+              F(right.X + 72, rowY + 21, right.Width - 92, 16));
+    }
+
+    // 任务栏预览
+    DrawT(graphics, L"预览", g_cc.fonts.micro, Steel(),
+          F(right.X + 20, right.Y + 298, right.Width - 40, 16));
+    const RectF preview(right.X + 20, right.Y + 318, right.Width - 40, 58);
+    Color previewColor = Color(255, 242, 243, 245);
+    switch (CurrentTaskbarEffect()) {
+    case 1: previewColor = Color(26, 28, 32, 42); break;
+    case 2: previewColor = Color(140, 130, 142, 160); break;
+    case 3: previewColor = Color(186, 96, 116, 146); break;
+    default: break;
+    }
+    FillRound(graphics, previewColor, RectF(S(preview.X), S(preview.Y),
+                                            S(preview.Width), S(preview.Height)), S(14));
+    OutlineRound(graphics, Hairline(), RectF(S(preview.X), S(preview.Y),
+                                             S(preview.Width), S(preview.Height)), S(14));
+    for (int i = 0; i < 4; ++i) {
+        SolidBrush dot(Color(210, 70, 78, 94));
+        graphics.FillEllipse(&dot, S(preview.X + 18 + i * 18),
+                             S(preview.Y + preview.Height / 2 - 5), S(10), S(10));
+    }
+    DrawT(graphics, L"12:30", g_cc.fonts.caption, Color(220, 70, 78, 94),
+          F(preview.X + preview.Width - 60, preview.Y, 44, preview.Height),
+          StringAlignmentFar, false);
+
+    DrawT(graphics, L"宿主只改背景画刷，不接管任务栏的点击和窗口管理；", g_cc.fonts.caption,
+          Stone(), F(right.X + 20, right.Y + 388, right.Width - 40, 16));
+    DrawT(graphics, L"退出 WinIsland 时会自动还原系统材质。", g_cc.fonts.caption,
+          Stone(), F(right.X + 20, right.Y + 406, right.Width - 40, 16));
 }
 
 // ---------------------------------------------------------------- 设备页
@@ -1557,6 +1718,7 @@ void PaintAll(Graphics& graphics) {
     case ControlCenterTab::Appearance: DrawAppearanceTab(graphics, cards); break;
     case ControlCenterTab::Devices: DrawDevicesTab(graphics, cards); break;
     case ControlCenterTab::About: DrawAboutTab(graphics, cards); break;
+    case ControlCenterTab::Taskbar: DrawTaskbarTab(graphics, cards); break;
     }
     DrawToast(graphics);
 }
@@ -1799,6 +1961,22 @@ void HandleHotClick(const HotRect& hot) {
         ApplyUiScaleLive(hot.index, g_cc.window);
         ShowToast(L"已保存");
         break;
+    case HotMenuBarDark:
+        SetMenuBarDarkText(!MenuBarDarkText());
+        ShowToast(MenuBarDarkText() ? L"顶部栏已切换为深色文字"
+                                    : L"顶部栏已恢复白色加粗");
+        break;
+    case HotTaskbarEffect:
+        SetTaskbarEffect(hot.index);
+        ShowToast(hot.index == 0 ? L"已恢复系统任务栏" : L"任务栏材质已切换");
+        InvalidateRect(g_cc.window, nullptr, FALSE);
+        break;
+    case HotTaskbarAutoHide:
+        SetTaskbarAutoHideEnabled(!TaskbarAutoHideEnabled());
+        ShowToast(TaskbarAutoHideEnabled() ? L"任务栏已设为自动隐藏"
+                                           : L"任务栏已固定显示");
+        InvalidateRect(g_cc.window, nullptr, FALSE);
+        break;
     case HotRefresh:
         mi::RequestDeviceRefresh();
         ShowToast(L"正在刷新设备状态…");
@@ -1906,7 +2084,7 @@ LRESULT CALLBACK EditSubclassProc(HWND window, UINT message, WPARAM wParam, LPAR
                                   UINT_PTR id, DWORD_PTR) {
     if (message == WM_KEYDOWN) {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        if (control && wParam >= L'1' && wParam <= L'4') {
+        if (control && wParam >= L'1' && wParam <= L'5') {
             SwitchTab(static_cast<ControlCenterTab>(wParam - L'1'));
             return 0;
         }
@@ -2086,7 +2264,7 @@ LRESULT CALLBACK ControlCenterProc(HWND window, UINT message, WPARAM wParam, LPA
     }
     case WM_KEYDOWN: {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        if (control && wParam >= L'1' && wParam <= L'4') {
+        if (control && wParam >= L'1' && wParam <= L'5') {
             SwitchTab(static_cast<ControlCenterTab>(wParam - L'1'));
             return 0;
         }

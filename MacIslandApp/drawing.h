@@ -38,9 +38,10 @@ Gdiplus::REAL MeasureTextWidth(Gdiplus::Graphics& graphics, const std::wstring& 
 
 // 顶部栏电池：电量数字画在电池内部；充电时右侧画绿色闪电。
 // right 为整组图标右边缘，centerY 为垂直中心；hasBattery 为 false 时只画闪电。
+// ink 是电池壳描边、触点和数字的颜色，供顶部栏在浅色壁纸上切换成深色。
 void DrawBatteryStatus(Gdiplus::Graphics& graphics, Gdiplus::REAL right,
                        Gdiplus::REAL centerY, int percent, bool charging,
-                       bool hasBattery);
+                       bool hasBattery, Gdiplus::Color ink);
 
 // 顶部栏电池整组的宽度（含充电闪电），用来在它左边排设备电量。
 Gdiplus::REAL BatteryStatusWidth(bool charging);
