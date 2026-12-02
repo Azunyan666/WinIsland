@@ -5,7 +5,7 @@
 ## 下载
 
 - **安装版** `WinIsland-Setup-*.exe`：按当前用户安装，不需要管理员权限。安装向导可以自行选择安装目录，并分别勾选是否创建**桌面快捷方式**和**开始菜单快捷方式**；默认目录是 `%LOCALAPPDATA%\Programs\WinIsland`。
-- **免安装版** `WinIsland-1.0.0-portable.zip`：解压后直接运行 `WinIsland.exe`。
+- **免安装版** `WinIsland-*-portable.zip`：解压后直接运行 `WinIsland.exe`。
 - `SHA256SUMS.txt`：上面两个文件的 SHA-256 校验值。
 
 > 安装包没有代码签名，首次运行 Windows SmartScreen 可能提示“Windows 已保护你的电脑”。点击“更多信息 → 仍要运行”即可。程序完全在本地运行，不会上传剪贴板、天气定位以外的数据。
@@ -25,7 +25,7 @@ A macOS-style menu bar, Dynamic Island and Dock for native Windows.
 ## Downloads
 
 - **Installer** `WinIsland-Setup-*.exe` — per-user, no administrator rights. The wizard lets you choose the install folder and whether to create a desktop shortcut and a Start Menu shortcut. The default folder is `%LOCALAPPDATA%\Programs\WinIsland`.
-- **Portable** `WinIsland-1.0.0-portable.zip` — extract and run `WinIsland.exe`.
+- **Portable** `WinIsland-*-portable.zip` — extract and run `WinIsland.exe`.
 - `SHA256SUMS.txt` — SHA-256 checksums for both files.
 
 > The installer is not code-signed, so Windows SmartScreen may warn on first run. Choose "More info → Run anyway". Everything runs locally.
