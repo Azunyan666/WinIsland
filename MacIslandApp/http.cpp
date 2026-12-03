@@ -52,11 +52,14 @@ std::wstring HttpGetText(const std::wstring& url, const std::wstring& userAgent)
     const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+    // 只读系统里配置好的代理，不做 WPAD 自动探测：自动探测在部分网络
+    // 会卡住很久，表现就是「检查更新失败」。超时也放宽一些，给跨境
+    // 访问 GitHub API 留出握手时间。
     HINTERNET session = WinHttpOpen(userAgent.c_str(),
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return L"";
-    WinHttpSetTimeouts(session, 2500, 2500, 3000, 3000);
+    WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
     HINTERNET connection = WinHttpConnect(session, host.c_str(), parts.nPort, 0);
     HINTERNET request = connection ? WinHttpOpenRequest(
         connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -120,8 +123,8 @@ bool DownloadOnce(const std::wstring& url, const std::wstring& path,
                                     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return false;
-    // 下载比查询长：连接后等首字节 30 秒，读数据每块 30 秒
-    WinHttpSetTimeouts(session, 5000, 5000, 30000, 30000);
+    // 下载比查询长：连接给 10 秒，连上后等首字节 30 秒，读数据每块 30 秒
+    WinHttpSetTimeouts(session, 10000, 10000, 30000, 30000);
     HINTERNET connection = WinHttpConnect(session, host.c_str(), parts.nPort, 0);
     HINTERNET request = connection ? WinHttpOpenRequest(
         connection, L"GET", requestPath.c_str(), nullptr, WINHTTP_NO_REFERER,

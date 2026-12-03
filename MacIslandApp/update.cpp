@@ -194,8 +194,10 @@ int CompareVersions(const std::wstring& a, const std::wstring& b) {
 
 UpdateCheck CheckLatestRelease() {
     UpdateCheck check;
-    const std::wstring json =
-        HttpGetText(kLatestReleaseUrl, L"WinIsland/" + AppVersionText());
+    const std::wstring agent = L"WinIsland/" + AppVersionText();
+    // 跨境网络偶尔一次请求超时，重试一次再判定失败
+    std::wstring json = HttpGetText(kLatestReleaseUrl, agent);
+    if (json.empty()) json = HttpGetText(kLatestReleaseUrl, agent);
     if (json.empty()) {
         check.error = L"无法连接 GitHub，请检查网络后重试";
         return check;
