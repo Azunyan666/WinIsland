@@ -13,10 +13,12 @@
 #include <algorithm>
 #include <cwchar>
 #include <cwctype>
+#include <iterator>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "propsys.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace {
 
@@ -299,6 +301,211 @@ void CollectShortcuts(const std::wstring& directory, int depth,
     FindClose(find);
 }
 
+// ---------------------------------------------------------------- 米哈游启动器游戏
+// 米哈游启动器（HoYoPlay / 米哈游启动器）安装游戏时只登记安装信息，不会在
+// 开始菜单里给每个游戏建快捷方式，所以只按开始菜单枚举时只能看到启动器本身。
+// 游戏路径和图标记在 HKCU\Software\miHoYo\HYP\<版本>\<game_biz>，中文名在
+// 「应用和功能」的卸载项里（DisplayName），这里把两者拼成可添加的游戏入口。
+
+std::wstring RegistryString(HKEY key, const wchar_t* name) {
+    wchar_t buffer[2048]{};
+    DWORD size = sizeof(buffer);
+    DWORD type = 0;
+    if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<LPBYTE>(buffer),
+                         &size) != ERROR_SUCCESS) {
+        return L"";
+    }
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return L"";
+    buffer[std::size(buffer) - 1] = L'\0';
+    return ExpandPath(buffer);
+}
+
+std::wstring BaseName(std::wstring path) {
+    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) {
+        path.pop_back();
+    }
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+// 比较游戏目录名和 exe 名时去掉空格、连字符等，只留下小写字母数字
+std::wstring NormalizeGameToken(std::wstring text) {
+    std::wstring result;
+    result.reserve(text.size());
+    for (const wchar_t ch : text) {
+        if (iswspace(ch) || ch == L'-' || ch == L'_' || ch == L'\'' ||
+            ch == L'(' || ch == L')' || ch == L'.') {
+            continue;
+        }
+        result.push_back(towlower(ch));
+    }
+    return result;
+}
+
+// 游戏目录里会混着崩溃上报、更新器、VC 运行库之类的辅助程序，不能当游戏入口
+bool LooksLikeHelperExe(const std::wstring& normalized) {
+    static const wchar_t* const kHelpers[] = {
+        L"unitycrashhandler", L"crashreport", L"crashpad", L"uninst",
+        L"installer",          L"setup",       L"updater",  L"update",
+        L"helper",             L"worker",      L"safemode", L"launcher",
+        L"hyp",                L"vcredist",    L"dxsetup",  L"apm",
+    };
+    for (const wchar_t* helper : kHelpers) {
+        if (normalized.find(helper) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+// 在游戏目录里找主程序：优先名字与目录名吻合的 exe，否则取最大的一个
+std::wstring FindGameExecutable(const std::wstring& directory) {
+    if (directory.empty()) return L"";
+    std::wstring folder = NormalizeGameToken(BaseName(directory));
+    // 「ZenlessZoneZero Game」「Genshin Impact game」这类目录名末尾带 Game
+    if (folder.size() > 4 && folder.compare(folder.size() - 4, 4, L"game") == 0) {
+        folder.resize(folder.size() - 4);
+    }
+    if (folder.size() > 2 && folder.compare(folder.size() - 2, 2, L"游戏") == 0) {
+        folder.resize(folder.size() - 2);
+    }
+
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((directory + L"\\*.exe").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return L"";
+    std::wstring matched;
+    ULONGLONG matchedSize = 0;
+    std::wstring largest;
+    ULONGLONG largestSize = 0;
+    do {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring name = data.cFileName;
+        if (name.size() <= 4) continue;
+        name.resize(name.size() - 4);
+        const std::wstring token = NormalizeGameToken(name);
+        if (token.empty() || LooksLikeHelperExe(token)) continue;
+        const ULONGLONG size =
+            (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        if (!folder.empty() &&
+            (token == folder || token.find(folder) != std::wstring::npos ||
+             folder.find(token) != std::wstring::npos)) {
+            if (matched.empty() || size > matchedSize) {
+                matched = directory + L"\\" + data.cFileName;
+                matchedSize = size;
+            }
+        }
+        if (largest.empty() || size > largestSize) {
+            largest = directory + L"\\" + data.cFileName;
+            largestSize = size;
+        }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return matched.empty() ? largest : matched;
+}
+
+// 卸载项键名以 game_biz 开头（如 nap_cn_1_2_xxx），DisplayName 就是游戏中文名
+std::wstring ReadGameNameFromUninstall(const std::wstring& biz) {
+    static const wchar_t* const kUninstallKeys[] = {
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    };
+    static const HKEY kRoots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    const std::wstring prefix = LowerCopy(biz) + L"_";
+    for (const HKEY root : kRoots) {
+        for (const wchar_t* path : kUninstallKeys) {
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(root, path, 0, KEY_READ, &key) != ERROR_SUCCESS) continue;
+            std::wstring found;
+            for (DWORD index = 0;; ++index) {
+                wchar_t name[256]{};
+                DWORD length = 256;
+                FILETIME ignored{};
+                const LSTATUS status = RegEnumKeyExW(key, index, name, &length, nullptr,
+                                                     nullptr, nullptr, &ignored);
+                if (status == ERROR_NO_MORE_ITEMS) break;
+                if (status != ERROR_SUCCESS) continue;
+                if (LowerCopy(name).rfind(prefix, 0) != 0) continue;
+                HKEY entry = nullptr;
+                if (RegOpenKeyExW(key, name, 0, KEY_READ, &entry) != ERROR_SUCCESS) continue;
+                found = RegistryString(entry, L"DisplayName");
+                RegCloseKey(entry);
+                if (!found.empty()) break;
+            }
+            RegCloseKey(key);
+            if (!found.empty()) return found;
+        }
+    }
+    return L"";
+}
+
+void CollectHoYoPlayGames(std::vector<CollectedApp>& apps) {
+    static const wchar_t kHoYoKey[] = L"Software\\miHoYo\\HYP";
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kHoYoKey, 0, KEY_READ, &root) != ERROR_SUCCESS) {
+        return;
+    }
+    // 版本号（1_2 等）会随启动器升级变化，逐层枚举而不是写死
+    for (DWORD versionIndex = 0;; ++versionIndex) {
+        wchar_t version[128]{};
+        DWORD versionLength = 128;
+        FILETIME ignored{};
+        const LSTATUS versionStatus = RegEnumKeyExW(
+            root, versionIndex, version, &versionLength, nullptr, nullptr, nullptr,
+            &ignored);
+        if (versionStatus == ERROR_NO_MORE_ITEMS) break;
+        if (versionStatus != ERROR_SUCCESS) continue;
+
+        const std::wstring versionKey = std::wstring(kHoYoKey) + L"\\" + version;
+        HKEY versionHandle = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, versionKey.c_str(), 0, KEY_READ,
+                          &versionHandle) != ERROR_SUCCESS) {
+            continue;
+        }
+        for (DWORD gameIndex = 0;; ++gameIndex) {
+            wchar_t biz[128]{};
+            DWORD bizLength = 128;
+            const LSTATUS gameStatus = RegEnumKeyExW(
+                versionHandle, gameIndex, biz, &bizLength, nullptr, nullptr, nullptr,
+                &ignored);
+            if (gameStatus == ERROR_NO_MORE_ITEMS) break;
+            if (gameStatus != ERROR_SUCCESS) continue;
+
+            const std::wstring gameKey = versionKey + L"\\" + biz;
+            HKEY gameHandle = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, gameKey.c_str(), 0, KEY_READ,
+                              &gameHandle) != ERROR_SUCCESS) {
+                continue;
+            }
+            // 只有装过的游戏才有 GameInstallPath；启动器自身的配置没有这个值
+            const std::wstring installPath = RegistryString(gameHandle, L"GameInstallPath");
+            const std::wstring iconPath = RegistryString(gameHandle, L"GameIconPath");
+            RegCloseKey(gameHandle);
+            if (installPath.empty()) continue;
+
+            const std::wstring executable = FindGameExecutable(installPath);
+            if (executable.empty()) continue;
+
+            std::wstring name = ReadGameNameFromUninstall(biz);
+            if (name.empty()) {
+                name = BaseName(installPath);
+                if (name.size() > 5 &&
+                    _wcsicmp(name.c_str() + name.size() - 5, L" Game") == 0) {
+                    name.resize(name.size() - 5);
+                }
+            }
+            if (name.empty() || IsNonAppEntry(name)) continue;
+
+            CollectedApp collected;
+            collected.app.name = name;
+            collected.app.command = executable;
+            collected.app.icon = FileExists(iconPath) ? iconPath : executable;
+            // 如果开始菜单里有指向同一游戏的快捷方式，按目标合并成一个入口
+            collected.dedupeKey = LowerCopy(executable) + L"|";
+            apps.push_back(std::move(collected));
+        }
+        RegCloseKey(versionHandle);
+    }
+    RegCloseKey(root);
+}
+
 std::wstring ItemString(IShellItem2* item, const PROPERTYKEY& key) {
     PWSTR raw = nullptr;
     if (FAILED(item->GetString(key, &raw)) || !raw) return L"";
@@ -413,6 +620,7 @@ std::vector<StartMenuApp> EnumerateStartMenuApps() {
     }
     CollectPackagedApps(apps);
     CollectShellLocations(apps);
+    CollectHoYoPlayGames(apps);
 
     // 同一目标 + 同一参数视为同一个应用，只保留名字最短的入口
     // （“Multisim 14.0”比“NI Multisim 14.0”更接近主应用），

@@ -16,6 +16,8 @@
 
 从 v1.0.2 起，控制中心「关于」页提供**检查更新**：发现新版本后可以直接在应用内下载并启动安装程序，不需要打开浏览器；启动时也会自动检查一次，有新版本会弹出托盘通知。
 
+从 v1.0.5 起，「添加应用」会自动识别米哈游启动器安装的游戏（原神、崩坏：星穹铁道、绝区零等），不需要再手动创建开始菜单快捷方式。
+
 完整说明见仓库 README：[简体中文](https://github.com/Azunyan666/WinIsland#readme) · [English](https://github.com/Azunyan666/WinIsland/blob/main/README.en.md)
 
 ---
@@ -35,5 +37,7 @@ A macOS-style menu bar, Dynamic Island and Dock for native Windows.
 WinIsland lives in the system tray: left-click to open the control center, right-click to show / hide the Dock, open the manual or quit. Settings are stored in `settings.ini` and `dock.ini` next to the executable. Device battery protocols come from the bundled BatteryHub (GPL-3.0), covering 150+ mice, keyboards and headsets.
 
 Starting with v1.0.2, the **About** page in the control center can check for updates: when a new version is available, WinIsland downloads the installer and launches it right from the app, with no browser involved. A silent check also runs at startup and shows a tray notification when an update is available.
+
+Starting with v1.0.5, Add App also discovers games installed through the miHoYo launcher (Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and newer titles), so no manual Start Menu shortcut is needed.
 
 License: [GNU GPL-3.0-or-later](https://github.com/Azunyan666/WinIsland/blob/main/LICENSE).
