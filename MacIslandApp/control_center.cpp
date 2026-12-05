@@ -43,6 +43,7 @@
 #include "startup.h"
 #include "tray.h"
 #include "update.h"
+#include "update_dialog.h"
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -2339,6 +2340,18 @@ LRESULT CALLBACK ControlCenterProc(HWND window, UINT message, WPARAM wParam, LPA
             g_cc.updateState = check->newer ? 3 : 2;
             ShowToast(check->newer ? L"发现新版本 v" + check->latest
                                    : L"已是最新版本");
+            // 手动检查发现新版本：弹出带更新内容的提醒
+            if (check->newer) {
+                const std::wstring latest = check->latest;
+                const std::wstring url = check->url;
+                const std::wstring setup = check->setupUrl;
+                const std::wstring fallback = check->setupFallbackUrl;
+                ShowUpdateDialog(window, latest, check->notes, url,
+                                 [latest, setup, fallback, url]() {
+                                     ControlCenterDownloadUpdate(
+                                         latest, setup, fallback, url);
+                                 });
+            }
         } else {
             g_cc.updateState = 4;
             ShowToast(check->error.empty() ? L"检查更新失败" : check->error);
@@ -2721,6 +2734,27 @@ void ShowControlCenter(HWND owner, ControlCenterTab tab, bool focusDockSearch) {
         SetFocus(window);
     }
     InvalidateRect(window, nullptr, FALSE);
+}
+
+void ControlCenterDownloadUpdate(const std::wstring& latest,
+                                 const std::wstring& setupUrl,
+                                 const std::wstring& setupFallbackUrl,
+                                 const std::wstring& releaseUrl) {
+    ShowControlCenter(nullptr, ControlCenterTab::About);
+    if (!g_cc.window) return;
+    g_cc.updateLatest = latest;
+    g_cc.updateUrl = releaseUrl;
+    g_cc.updateSetupUrl = setupUrl;
+    g_cc.updateSetupFallbackUrl = setupFallbackUrl;
+    g_cc.updateState = 3;
+    if (!setupUrl.empty()) {
+        BeginUpdateDownload();
+    } else if (!releaseUrl.empty()) {
+        ShellExecuteW(g_cc.window, L"open", releaseUrl.c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        ShowToast(L"请到发布页下载最新版本");
+    }
+    InvalidateRect(g_cc.window, nullptr, FALSE);
 }
 
 void CloseControlCenter() {

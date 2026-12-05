@@ -19,6 +19,8 @@ struct UpdateCheck {
     // github.com 的下载页经常连不上）；失败再试 setupFallbackUrl。
     std::wstring setupUrl;
     std::wstring setupFallbackUrl;
+    // Release 正文（Markdown），用于应用内更新弹窗展示本次更新内容
+    std::wstring notes;
     std::wstring error;    // 失败原因，可直接显示给用户
 };
 

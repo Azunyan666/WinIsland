@@ -51,6 +51,7 @@
 #include "help.h"
 #include "control_center.h"
 #include "tray.h"
+#include "update_dialog.h"
 #include "taskbar.h"
 #include "app_settings.h"
 #include <iphlpapi.h>
@@ -165,7 +166,7 @@ bool g_islandPageChangedByUser = false;
 bool g_mediaWasPlaying = false;
 int g_glassLevel = 0;
 bool g_menuBarDark = false;   // true -> 顶部栏文字/图标用深色（浅色壁纸下更清楚）
-std::wstring g_updateNotifiedVersion;  // 已经弹过托盘通知的新版本
+std::wstring g_updateNotifiedVersion;  // 已经弹过应用内更新提醒的新版本
 int g_fisheyeLevel = 2;
 int g_taskbarEffect = 0;      // 0 系统默认 / 1 透明 / 2 模糊 / 3 亚克力
 bool g_taskbarAutoHide = false;
@@ -392,7 +393,7 @@ void FetchWeatherAsync() {
     }).detach();
 }
 
-// 启动时静默查一次 GitHub Releases：有新版本才弹托盘通知，失败不打扰用户。
+// 启动时静默查一次 GitHub Releases：有新版本才弹应用内更新提醒，失败不打扰用户。
 void CheckForUpdatesAsync() {
     std::thread([]() {
         auto* check = new mi::UpdateCheck(mi::CheckLatestRelease());
@@ -2394,10 +2395,22 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                                      check->url, check->setupUrl,
                                      check->setupFallbackUrl);
         if (check->ok && check->newer && check->latest != g_updateNotifiedVersion) {
-            TrayShowNotification(
-                L"WinIsland 有新版本",
-                L"v" + check->latest + L" 已发布，点击此通知查看更新方式。");
-            g_updateNotifiedVersion = check->latest;
+            const std::wstring latest = check->latest;
+            const std::wstring url = check->url;
+            const std::wstring setup = check->setupUrl;
+            const std::wstring fallback = check->setupFallbackUrl;
+            const bool shown = ShowUpdateDialog(
+                g_window, latest, check->notes, url,
+                [latest, setup, fallback, url]() {
+                    ControlCenterDownloadUpdate(latest, setup, fallback, url);
+                });
+            // 弹窗建不出来（例如桌面会话异常）时退回托盘通知
+            if (!shown) {
+                TrayShowNotification(
+                    L"WinIsland 有新版本",
+                    L"v" + latest + L" 已发布，点击此通知查看更新方式。");
+            }
+            g_updateNotifiedVersion = latest;
             SaveSettings();
         }
         return 0;
@@ -2927,6 +2940,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     }
 
     TaskbarShutdown();
+    CloseUpdateDialog();
     CloseControlCenter();
     CloseHelpWindow();
     ShutdownTrayIcon();

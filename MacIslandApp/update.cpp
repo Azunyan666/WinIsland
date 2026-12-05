@@ -204,6 +204,7 @@ UpdateCheck CheckLatestRelease() {
     }
     std::wstring tag = JsonString(json, L"tag_name");
     check.url = JsonString(json, L"html_url");
+    check.notes = JsonString(json, L"body");
     const AssetLink setup = FindAsset(json, L"WinIsland-Setup-", L".exe");
     check.setupFallbackUrl = setup.url;
     if (!setup.id.empty()) {

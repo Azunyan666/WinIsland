@@ -2,6 +2,11 @@
 
 原生 Windows 上的 macOS 风格顶部栏、灵动岛与 Dock。
 
+## 本次更新
+
+- 发现新版本时在应用内弹出更新提醒，弹窗直接展示本次更新内容，可以一键在应用内下载并启动安装程序。
+- 「添加应用」自动识别米哈游启动器安装的游戏（原神、崩坏：星穹铁道、绝区零等），不需要手动创建快捷方式。
+
 ## 下载
 
 - **安装版** `WinIsland-Setup-*.exe`：按当前用户安装，不需要管理员权限。安装向导可以自行选择安装目录，并分别勾选是否创建**桌面快捷方式**和**开始菜单快捷方式**；默认目录是 `%LOCALAPPDATA%\Programs\WinIsland`。
@@ -25,6 +30,11 @@
 # English
 
 A macOS-style menu bar, Dynamic Island and Dock for native Windows.
+
+## What's new
+
+- When a new version is available, WinIsland shows an in-app reminder with the release notes and a one-click in-app download.
+- Add App discovers games installed through the miHoYo launcher (Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and newer titles) without manual shortcuts.
 
 ## Downloads
 

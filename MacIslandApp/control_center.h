@@ -34,5 +34,12 @@ void ControlCenterOnUpdateChecked(bool ok, bool newer, const std::wstring& lates
                                   const std::wstring& setupUrl,
                                   const std::wstring& setupFallbackUrl);
 
+// 更新弹窗里的「立即更新」：打开控制中心（关于页）并在应用内下载安装包；
+// 没有安装包直链时退回发布页。
+void ControlCenterDownloadUpdate(const std::wstring& latest,
+                                 const std::wstring& setupUrl,
+                                 const std::wstring& setupFallbackUrl,
+                                 const std::wstring& releaseUrl);
+
 // 命令行 --settings / 环境变量 WINISLAND_SHOW_SETTINGS：启动时直接打开控制中心
 bool ControlCenterRequested(int argc, wchar_t** argv);
