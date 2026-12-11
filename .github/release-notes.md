@@ -4,8 +4,8 @@
 
 ## 本次更新
 
-- 发现新版本时在应用内弹出更新提醒，弹窗直接展示本次更新内容，可以一键在应用内下载并启动安装程序。
-- 「添加应用」自动识别米哈游启动器安装的游戏（原神、崩坏：星穹铁道、绝区零等），不需要手动创建快捷方式。
+- 修复「添加应用」的误判：不同目录下的同名启动器（例如白银之城和米哈游启动器都叫 `launcher.exe`）会被当成同一个应用，列表里一直显示「已添加」，实际却加不进 Dock。
+- 现在只有完整路径相同才算同一个应用；只有某一方拿不到完整路径时，才退回比较文件名。
 
 ## 下载
 
@@ -33,8 +33,8 @@ A macOS-style menu bar, Dynamic Island and Dock for native Windows.
 
 ## What's new
 
-- When a new version is available, WinIsland shows an in-app reminder with the release notes and a one-click in-app download.
-- Add App discovers games installed through the miHoYo launcher (Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and newer titles) without manual shortcuts.
+- Fixed a false "already added" state in Add App: launchers with the same file name in different folders (for example Silver Palace and the miHoYo launcher both use `launcher.exe`) were treated as the same app, so the app could never be added to the Dock.
+- Apps now match by full path; file-name matching is only used when a full path is unavailable.
 
 ## Downloads
 

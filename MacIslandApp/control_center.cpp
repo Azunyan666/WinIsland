@@ -682,14 +682,6 @@ void RebuildDockKeys() {
             g_cc.dockKeys.end()) {
             g_cc.dockKeys.push_back(key);
         }
-        const size_t slash = key.find_last_of(L"\\/");
-        if (slash != std::wstring::npos && slash + 1 < key.size()) {
-            const std::wstring base = key.substr(slash + 1);
-            if (std::find(g_cc.dockKeys.begin(), g_cc.dockKeys.end(), base) ==
-                g_cc.dockKeys.end()) {
-                g_cc.dockKeys.push_back(base);
-            }
-        }
     };
     for (const DockItem& item : g_dockItems) {
         if (item.type == DockEntryType::Folder) {
@@ -710,11 +702,24 @@ bool IsInDock(const std::wstring& command) {
         g_cc.dockKeys.end()) {
         return true;
     }
+    // 只有缺少完整路径的一侧才按文件名比较。以前两边都退到文件名，
+    // 会让不同目录下的同名程序（例如米哈游启动器和别的启动器都叫
+    // launcher.exe）被当成同一个应用，列表里误显示「已添加」。
     const size_t slash = key.find_last_of(L"\\/");
-    if (slash != std::wstring::npos && slash + 1 < key.size()) {
-        const std::wstring base = key.substr(slash + 1);
-        return std::find(g_cc.dockKeys.begin(), g_cc.dockKeys.end(), base) !=
-               g_cc.dockKeys.end();
+    const bool keyIsBare = slash == std::wstring::npos;
+    const std::wstring base = keyIsBare ? key : key.substr(slash + 1);
+    if (base.empty()) return false;
+    for (const std::wstring& dockKey : g_cc.dockKeys) {
+        const size_t dockSlash = dockKey.find_last_of(L"\\/");
+        if (dockSlash == std::wstring::npos) {
+            // Dock 里存的是裸程序名（例如 msedge.exe），当前命令解析成了完整路径
+            if (_wcsicmp(dockKey.c_str(), base.c_str()) == 0) return true;
+        } else if (keyIsBare) {
+            // 当前命令还是裸程序名，Dock 里存的是完整路径
+            if (_wcsicmp(dockKey.c_str() + dockSlash + 1, key.c_str()) == 0) {
+                return true;
+            }
+        }
     }
     return false;
 }
